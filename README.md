@@ -1,2 +1,110 @@
-# proxmox-dashboard
-One page for your whole homelab: apps, server, storage, backups and cameras, with plain-language warnings. Read-only, Docker, sets itself up in the browser.
+# Proxmox Dashboard AIO
+
+An all-in-one page for your homelab. It shows your apps, server, storage, backups and cameras, and tells you in plain words when something needs a look.
+
+![The home page](docs/home.png)
+
+## Install
+
+You need a computer, VM or container on your network with [Docker](https://docs.docker.com/engine/install/).
+
+```bash
+git clone https://github.com/NerdysMods/proxmox-dashboard-aio.git
+cd proxmox-dashboard-aio
+docker compose up -d
+```
+
+Then open `http://<that computer's address>:8088`. The page walks you through the rest:
+
+1. **Pick a password.**
+2. **Connect Proxmox.** It gives you three commands to paste in Proxmox's Shell. They make a key that can look but not change anything.
+3. **Tick your apps.** It looks through your containers and VMs and finds the ones it knows.
+
+There are no files to edit. Everything else is in the **Settings** tab.
+
+## What you get
+
+| Tab | What's there |
+|---|---|
+| **Home** | A box that lists current problems, your apps with a green or red dot, and live cameras |
+| **Server** | CPU, memory, disk, waiting updates, every container and VM with the busiest first, and 24-hour graphs |
+| **Storage** | How full each storage is, ZFS pool health, and the health of each drive |
+| **Backups** | The last good backup of every container and VM, and any that failed |
+| **Settings** | Everything you can change |
+
+<img src="docs/server.png" width="640" alt="The Server tab"> <img src="docs/phone.png" width="220" alt="On a phone">
+
+**Phone alerts** go through [ntfy](https://ntfy.sh), which is free. You get one message when a problem starts and a quiet one when it's fixed.
+
+## My own setup
+
+The pictures above use made-up numbers. These are from my real server, with the cameras and private details blurred.
+
+![My home page, with the cameras blurred](docs/my-home.png)
+
+<img src="docs/my-server.png" width="420" alt="My Server tab"> <img src="docs/my-storage.png" width="420" alt="My Storage tab">
+
+Mine is the hand-built version this project came from. It runs on [Homepage](https://gethomepage.dev), so it looks a little different, and a few things on it aren't in this project: the row of camera clips, and the numbers from Uptime Kuma, Scrutiny and Pi-hole.
+
+## If it didn't find something
+
+Everyone's setup is different, so you can fix anything by hand in **Settings**:
+
+- **Add an app by hand** works for anything with a web address, even if it isn't in Proxmox.
+- **Runs in** links an app to its container or VM, so its CPU and memory show on the tile.
+- **Containers and VMs** lets you turn off warnings for ones you switch off or don't back up on purpose.
+- **Warnings** changes when you get warned, for example for a drive that is meant to run nearly full.
+
+For VMs, Proxmox only knows the address if the [QEMU guest agent](https://pve.proxmox.com/wiki/Qemu-guest-agent) is installed. Containers work without it.
+
+It recognises these: Plex, Jellyfin, Emby, Immich, Navidrome, Audiobookshelf, Kavita, Komga, Calibre-Web, Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr, Overseerr, Tautulli, qBittorrent, SABnzbd, Transmission, Nextcloud, Paperless, Syncthing, Vaultwarden, Pi-hole, AdGuard Home, Nginx Proxy Manager, OPNsense, pfSense, UniFi, Home Assistant, Node-RED, Zigbee2MQTT, Frigate, Neolink.NET, Proxmox Backup Server, Portainer, Uptime Kuma, Grafana, Prometheus, Netdata, Scrutiny, Gitea, Forgejo, n8n, Open WebUI and ntfy. To add one, put a line in the list at the top of [`app/tiles.py`](app/tiles.py).
+
+## Optional extras
+
+- **Cameras:** any camera with an RTSP address. Paste it in Settings. Playback uses [go2rtc](https://github.com/AlexxIT/go2rtc).
+- **CPU temperature, fans and power:** Proxmox doesn't share these, so Settings gives you a small helper to paste on the server. `dashboard-sensors remove` takes it off again.
+- **Internet speed:** works if your router (like OPNsense) runs in Proxmox.
+
+## Everyday things
+
+```bash
+git pull && docker compose up -d --build                          # update
+docker compose exec dashboard python -m app reset-password        # forgot the password
+docker compose restart dashboard                                  #   (run this after a reset)
+docker compose logs dashboard                                     # something's wrong
+docker compose down                                               # stop it, keep the settings
+```
+
+To use another port, change `8088` in `docker-compose.yml`.
+
+Just want to look around first? This shows made-up numbers at port 8089:
+
+```bash
+docker compose run --rm -e DEMO=1 -p 8089:8080 --no-deps dashboard
+```
+
+## Is it safe?
+
+- It only ever **reads** from Proxmox. The setup commands use Proxmox's own read-only role, and you get a warning if you paste a key that can do more.
+- With a self-signed certificate, it remembers the exact one it saw during setup and won't send the key to anything else.
+- You need the password to see anything. You can let your home network look without it in Settings.
+- Your Proxmox key and camera passwords are saved in the `data` volume, and the web page never shows them again.
+- The page itself is plain HTTP, meant for your home network. **Don't open it to the internet.** To reach it from outside, use a VPN like Tailscale or WireGuard.
+- App icons load from the [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) project through jsDelivr. Without internet you get letters instead.
+
+## Good to know
+
+- It's new, and was built on Proxmox VE 9 with a single server. Clusters should work, but haven't been tested on a real one. If something looks off, please open an issue.
+- Backups are read from Proxmox's logs, because a read-only key can't list the files. If you delete a backup file by hand, it still shows as done.
+- Drives behind some hardware RAID cards show "Can't tell" for health.
+
+## For developers
+
+Plain Python and JavaScript, with no packages to install.
+
+```bash
+python3 -m unittest tests.test_dashboard    # uses a pretend Proxmox server
+DEMO=1 PORT=8089 python3 -m app             # run it with made-up numbers
+```
+
+MIT license. This project isn't made by or connected to Proxmox Server Solutions GmbH.

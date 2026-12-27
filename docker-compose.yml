@@ -1,0 +1,21 @@
+services:
+  dashboard:
+    build: .
+    image: proxmox-dashboard-aio
+    ports:
+      - "8088:8080"        # open http://<this machine>:8088
+    volumes:
+      - data:/data         # your settings live here
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Plays the live cameras. It has no open ports; only the dashboard can talk to it.
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    restart: unless-stopped
+
+volumes:
+  data:
