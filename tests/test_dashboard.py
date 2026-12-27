@@ -94,6 +94,12 @@ class SignIn(Base):
         self.assertEqual(self.ask("GET", "/api/settings", cookie=old)[0], 401)
         self.assertEqual(self.ask("GET", "/api/settings")[0], 200)
 
+    def test_a_new_password_after_a_reset_keeps_everything(self):
+        self.ready()
+        self.config.update(password=None)
+        self.assertEqual(self.ask("POST", "/api/setup", {"password": "another horse"}, cookie="")[1], {"ok": True, "connected": True})
+        self.assertEqual(self.ask("GET", "/api/data")[1]["connected"], True)
+
     def test_open_view_shows_numbers_but_not_settings(self):
         self.ready()
         self.ask("POST", "/api/settings", {"open_view": True})
@@ -328,6 +334,14 @@ class SettingsPage(Base):
         self.col.snap = self.col.read(self.config.get())
         keys = {p["key"] for p in self.app.problems()}
         self.assertTrue({"temp:pve1", "fan:pve1:1"} <= keys)
+
+
+class Version(unittest.TestCase):
+    def test_every_version_is_written_down(self):
+        import re
+        from app import __version__
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "CHANGELOG.md")) as f:
+            self.assertEqual(re.findall(r"^## (\S+) \(", f.read(), re.M)[0], __version__)
 
 
 class Apps(unittest.TestCase):
