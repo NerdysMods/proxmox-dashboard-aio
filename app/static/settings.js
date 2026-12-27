@@ -44,7 +44,7 @@ const Setup = {
   frame(n, title, body) { $("#app").innerHTML = '<form class="gate card wide" id="setup"><p class="sub">Step ' + n + " of 3</p><h1>" + title + "</h1>" + body + "</form>"; const i = $("#setup input"); if (i) i.focus(); return $("#setup"); },
   begin() {
     const f = Setup.frame(1, "Welcome! Pick a password", '<p class="sub">You\'ll use it to open your dashboard and change settings.</p><label>Password<input type="password" name="a" minlength="8" autocomplete="new-password" required></label><label>Same password again<input type="password" name="b" autocomplete="new-password" required></label><p class="err" role="alert"></p><button class="btn main">Next</button>');
-    f.onsubmit = e => { e.preventDefault(); busy($("button", f), "Saving", async () => { if (f.a.value !== f.b.value) throw new Error("Those two don't match"); await api("/api/setup", { password: f.a.value }); Setup.proxmox(); }); };
+    f.onsubmit = e => { e.preventDefault(); busy($("button", f), "Saving", async () => { if (f.a.value !== f.b.value) throw new Error("Those two don't match"); const r = await api("/api/setup", { password: f.a.value }); if (r.connected) await start(); else Setup.proxmox(); }); }; // already connected: that was a password reset
   },
   proxmox() {
     const f = Setup.frame(2, "Connect to Proxmox", Connect.html({ url: "", token: "" }) + '<button class="btn main">Connect</button> <button type="button" class="btn quiet skip">Skip for now</button>');
