@@ -107,6 +107,23 @@ class SignIn(Base):
             self.assertIn(self.ask("GET", p)[0], (401, 404), p)
 
 
+class Naming(unittest.TestCase):
+    def named(self, port, page):
+        real, tiles.fetch = tiles.fetch, lambda *a, **k: (200, page)
+        try:
+            app = tiles.look("192.168.1.5", port)[1]
+            return app and app[0]
+        finally:
+            tiles.fetch = real
+
+    def test_dashboards_that_name_other_apps(self):
+        many = "adguard grafana gitea sonarr radarr plex"
+        self.assertEqual(self.named(3000, "<title>My lab</title>" + many + '<link href="/homepage.ico">'), "Homepage")
+        self.assertIsNone(self.named(3000, "<title>My lab</title>" + many))
+        self.assertEqual(self.named(3000, "<title>Login</title><p>AdGuard</p>"), "AdGuard Home")
+        self.assertEqual(self.named(8096, "<title>Jellyfin</title>"), "Jellyfin")
+
+
 class Proxmox(Base):
     def test_only_get_requests_are_ever_sent(self):
         self.ready()
