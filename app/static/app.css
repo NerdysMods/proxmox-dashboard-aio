@@ -189,6 +189,7 @@ summary { cursor: pointer; }
 .sz-l .st { top: 18px; right: 18px; width: 12px; height: 12px; }
 .sz-l .mini { width: calc(100% + 24px); }
 .sz-l .mini span { font-size: 13px; padding: 5px 8px; }
+footer { margin-top: 28px; font-size: 13px; color: var(--dim); text-align: center; }
 .foot { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 18px; }
 
 /* settings: apps */

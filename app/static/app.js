@@ -264,7 +264,7 @@ async function drawCharts() {
 
 // ---- the page ----
 function shell() {
-  $("#app").innerHTML = '<header><h1></h1><nav aria-label="Pages"></nav><div class="right"><span id="clock"></span><span id="who"></span></div></header><div id="status"></div><main id="main" tabindex="-1"></main><div id="charts"></div>';
+  $("#app").innerHTML = '<header><h1></h1><nav aria-label="Pages"></nav><div class="right"><span id="clock"></span><span id="who"></span></div></header><div id="status"></div><main id="main" tabindex="-1"></main><div id="charts"></div><footer></footer>';
   drawn = "";
 }
 function draw() {
@@ -273,6 +273,7 @@ function draw() {
   const t = tab() === "settings" && !D.admin ? "home" : tab();
   document.title = (D.problems.length ? "(" + D.problems.length + ") " : "") + D.title;
   $("header h1").textContent = D.title;
+  $("footer").innerHTML = "Version " + esc(D.version) + ' \u00B7 <a href="https://github.com/NerdysMods/proxmox-dashboard-aio/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">What\'s new</a>';
   const nav = TABS.filter(x => (x[0] !== "settings" || D.admin) && !LOOK.hide.includes(x[0])).map(x => {
     const mine = D.problems.filter(p => p.tab === x[0] && x[0] !== "home");
     return '<a href="#' + (x[0] === "home" ? "" : x[0]) + '"' + (x[0] === t ? ' aria-current="page"' : "") + ">" + x[1] + (mine.length ? '<em class="' + (mine.some(p => p.level === "bad") ? "bad" : "") + '" title="' + plural(mine.length, "problem") + '">' + mine.length + "</em>" : "") + "</a>";
