@@ -1,5 +1,5 @@
 """Tiles: are their pages up, and which apps can we find by ourselves?"""
-import http.client, re, socket, ssl, threading, uuid
+import http.client, re, socket, ssl, threading, uuid, warnings
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlsplit
 from .pve import PveError
@@ -76,17 +76,30 @@ TLS_PORTS = {443, 8443, 9443, 8007, 8971}
 PORTS = sorted({p for a in APPS for p in a[2]})
 
 
-def loose():
+def loose(old=False):
     c = ssl.create_default_context()  # home servers mostly use self-signed certificates; nothing secret is sent here
     c.check_hostname, c.verify_mode = False, ssl.CERT_NONE
+    if old:  # server management pages like iDRAC and iLO can be stuck on TLS 1.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            c.minimum_version = ssl.TLSVersion.TLSv1
+        c.set_ciphers("DEFAULT:@SECLEVEL=0")
+        c.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
     return c
 
 
 def fetch(url, timeout=6, limit=0, hops=3):
     """GET a page. Returns (status, text)."""
+    try:
+        return fetch_once(url, timeout, limit, hops)
+    except ssl.SSLError:
+        return fetch_once(url, timeout, limit, hops, True)
+
+
+def fetch_once(url, timeout, limit, hops, old=False):
     u = urlsplit(url)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-    kw = {"context": loose()} if u.scheme == "https" else {}
+    kw = {"context": loose(old)} if u.scheme == "https" else {}
     c = cls(u.hostname, u.port, timeout=timeout, **kw)
     try:
         c.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""), headers={"User-Agent": "proxmox-dashboard-aio", "Accept": "text/html,*/*"})

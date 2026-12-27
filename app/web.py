@@ -266,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
             return ""
 
     def admin(self):
-        return self.app.sessions.ok(self.token())
+        return self.app.demo or self.app.sessions.ok(self.token())  # the demo shows Settings, but do_POST refuses every change
 
     def viewer(self):
         c = self.app.config.d
