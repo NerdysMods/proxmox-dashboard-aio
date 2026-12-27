@@ -42,11 +42,24 @@ If you already run Uptime Kuma, Scrutiny or your own ntfy server, they show up a
 | **Server** | CPU, memory, disk, waiting updates, every container and VM with the busiest first, and 24-hour graphs |
 | **Storage** | How full each storage is, ZFS pool health, and the health of each drive |
 | **Backups** | The last good backup of every container and VM, and any that failed |
-| **Settings** | Everything you can change |
+| **Settings** | Everything you can change: apps, layout, colors, cameras, alerts and warnings |
 
 <img src="docs/server.png" width="640" alt="The Server tab"> <img src="docs/phone.png" width="220" alt="On a phone">
 
 **Phone alerts**, if you turn them on, send one message when a problem starts and a quiet one when it's fixed.
+
+## Make it yours
+
+![Four different looks](docs/looks.png)
+
+In **Settings, Layout and colors**:
+
+- **Colors:** pick a ready-made look, dark or light, or any two colors of your own. The text adjusts so it stays readable.
+- **Layout:** tile size, page width, which tabs show, and what's on the Home page.
+
+In **Settings, Apps**, drag apps where you want them, and rename or move whole sections.
+
+<img src="docs/settings.png" width="640" alt="The Layout and colors settings">
 
 ## My own setup
 
@@ -60,14 +73,15 @@ Mine is the hand-built version this project came from. It runs on [Homepage](htt
 
 ## If it didn't find something
 
-Everyone's setup is different, so you can fix anything by hand in **Settings**:
+Everyone's setup is different. Anything it couldn't fully find is listed for you, usually with the name and icon already filled in:
 
-- **Add an app by hand** works for anything with a web address, even if it isn't in Proxmox.
+- **Find my apps** shows the containers and VMs where it found no page. Tick the ones you want. If one has a page, type its address.
+- **Add an app by hand** works for anything with a web address, even if it isn't in Proxmox. Paste the address and press **Check it**, and it fills in the rest if it knows the app.
 - **Runs in** links an app to its container or VM, so its CPU and memory show on the tile.
 - **Containers and VMs** lets you turn off warnings for ones you switch off or don't back up on purpose.
 - **Warnings** changes when you get warned, for example for a drive that is meant to run nearly full.
 
-For VMs, Proxmox only knows the address if the [QEMU guest agent](https://pve.proxmox.com/wiki/Qemu-guest-agent) is installed. Containers work without it.
+For VMs, Proxmox only knows the address if the [QEMU guest agent](https://pve.proxmox.com/wiki/Qemu-guest-agent) is installed. Containers work without it, and so does a router VM that your Proxmox server uses as its gateway.
 
 It recognises these: Plex, Jellyfin, Emby, Immich, Navidrome, Audiobookshelf, Kavita, Komga, Calibre-Web, Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr, Overseerr, Tautulli, qBittorrent, SABnzbd, Transmission, Nextcloud, Paperless, Syncthing, Vaultwarden, Pi-hole, AdGuard Home, Nginx Proxy Manager, OPNsense, pfSense, UniFi, Home Assistant, Node-RED, Zigbee2MQTT, Frigate, Neolink.NET, Proxmox Backup Server, Portainer, Uptime Kuma, Grafana, Prometheus, Netdata, Scrutiny, Gitea, Forgejo, n8n, Open WebUI, Homepage, Homarr and ntfy. To add one, put a line in the list at the top of [`app/tiles.py`](app/tiles.py).
 
