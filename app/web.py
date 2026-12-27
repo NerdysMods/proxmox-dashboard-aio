@@ -74,7 +74,7 @@ def clean_tiles(v):
                 raise Bad("A tcp:// check needs a port, like tcp://192.168.1.5:22")
         url = web_address(t.get("url"), "tile address")
         out.append({"id": ident(t.get("id")), "name": text(t.get("name"), 60, "tile's name", True), "url": url, "icon": icon, "desc": text(t.get("desc"), 80, "description"),
-                    "group": text(t.get("group"), 40, "group") or "Apps", "check": chk or ("auto" if url else "off"), "guest": text(str(t.get("guest") or ""), 12, "container")})
+                    "group": text(t.get("group"), 40, "group").lstrip("* ") or "Apps", "check": ("auto" if url else "off") if chk in ("", "auto") else chk, "guest": text(str(t.get("guest") or ""), 12, "container")})
     return out
 
 
@@ -103,6 +103,26 @@ def clean_guests(v):
     return {str(k): {"off_ok": bool(o.get("off_ok")), "no_backup_ok": bool(o.get("no_backup_ok"))} for k, o in v.items() if str(k).isdigit() and isinstance(o, dict) and (o.get("off_ok") or o.get("no_backup_ok"))}
 
 
+def clean_look(v):
+    v = v if isinstance(v, dict) else {}
+    out = {}
+    for k in ("bg", "accent"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(v.get(k))):
+            raise Bad("That color doesn't look right")
+        out[k] = v[k].lower()
+    for k, ok in (("size", "sml"), ("width", ("normal", "wide", "full"))):
+        if not isinstance(v.get(k), str) or v[k] not in tuple(ok):
+            raise Bad("That layout doesn't look right")
+        out[k] = v[k]
+    out.update({k: v.get(k) is True for k in ("stats", "desc", "strip")})
+    out["hide"] = [t for t in ("server", "storage", "backups") if t in (v.get("hide") or [])]
+    order = v.get("order") or []
+    if not isinstance(order, list) or len(order) > 200:
+        raise Bad("That order doesn't look right")
+    out["order"] = list(dict.fromkeys(text(x, 40, "section") for x in order if isinstance(x, str) and x.strip()))
+    return out
+
+
 class App:
     demo = False
 
@@ -124,13 +144,14 @@ class App:
         notes = [n for n in (self.alerts.error if cfg["alerts"]["url"] else "", self.cams.error if cfg["cameras"] else "") if n] if admin else []
         return {"now": time.time(), "version": __version__, "title": cfg["title"], "admin": admin, "demo": self.demo, "connected": bool(cfg["pve"]["secret"]), "snap": s,
                 "problems": self.problems(), "tiles": self.checker.view(cfg["tiles"]), "cameras": [{"id": c["id"], "name": c["name"]} for c in cfg["cameras"]],
-                "guests": cfg["guests"], "limits": cfg["limits"], "alerts": bool(cfg["alerts"]["url"]), "notes": notes}
+                "guests": cfg["guests"], "limits": cfg["limits"], "alerts": bool(cfg["alerts"]["url"]), "notes": notes, "look": cfg["look"]}
 
     def settings(self):
         c = self.config.get()
         return {"title": c["title"], "open_view": c["open_view"], "pve": {"url": c["pve"]["url"], "token": c["pve"]["token"], "set": bool(c["pve"]["secret"]), "pinned": bool(c["pve"]["fingerprint"])},
                 "tiles": c["tiles"], "cameras": [{**x, "src": cameras.hide(x["src"])} for x in c["cameras"]], "guests": c["guests"], "limits": c["limits"], "wan": c["wan"],
-                "alerts": {"url": c["alerts"]["url"], "token_set": bool(c["alerts"]["token"])}, "sensor_key": c["sensor_key"]}
+                "alerts": {"url": c["alerts"]["url"], "token_set": bool(c["alerts"]["token"])}, "sensor_key": c["sensor_key"], "look": c["look"],
+                "hints": {g["id"]: h for g in self.collector.snap["guests"] for h in [tiles.hint(g["name"])] if h}, "apps": [tiles.card(a) for a in tiles.APPS]}
 
     def save(self, body):
         c, new = self.config.get(), {}
@@ -147,6 +168,8 @@ class App:
                 new[k] = clean_guests(v)
             elif k == "limits":
                 new[k] = clean_limits(v)
+            elif k == "look":
+                new[k] = clean_look(v)
             elif k == "wan":
                 v = v if isinstance(v, dict) else {}
                 vm, dev = text(str(v.get("vmid") or ""), 12, "router"), text(v.get("dev"), 12, "network card")
@@ -278,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/static/") and p[8:] in a.files:
                 return self.reply(200, *a.files[p[8:]])
             if p == "/api/state":
-                return self.reply(200, {"setup": bool(a.config.d["password"]) or a.demo, "view": self.viewer(), "admin": self.admin(), "title": a.config.d["title"] if self.viewer() else ""})
+                return self.reply(200, {"setup": bool(a.config.d["password"]) or a.demo, "view": self.viewer(), "admin": self.admin(), "title": a.config.d["title"] if self.viewer() else "", "look": a.config.d["look"]})
             if p.startswith("/api/") or p.startswith("/cams/"):
                 if not self.viewer():
                     return self.reply(401, {"error": "Please sign in"})
@@ -373,6 +396,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, a.settings())
             if p == "/api/discover":
                 return self.reply(200, a.discover())
+            if p == "/api/look":
+                return self.reply(200, tiles.look_at(web_address(b.get("url"), "web address", True)))
             if p == "/api/alerts/test":
                 c = a.config.get()
                 if not c["alerts"]["url"]:

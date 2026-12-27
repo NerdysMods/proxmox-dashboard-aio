@@ -56,6 +56,22 @@ APPS = [
     ("Open WebUI", "open-webui", [8080, 3000], "/", "Tools", "AI chat", r"open ?webui"),
     ("ntfy", "ntfy", [80, 2586, 8080], "/", "Tools", "Phone alerts", r"\bntfy\b"),
 ]
+# things that usually have no page of their own: name, icon, group, description, words in the container's name
+QUIET = [
+    ("Tailscale", "tailscale", "Network", "Remote access", r"tailscale"),
+    ("WireGuard", "wireguard", "Network", "Remote access", r"wireguard|\bwg\b"),
+    ("Cloudflared", "cloudflare", "Network", "Tunnel", r"cloudflare"),
+    ("OpenWrt", "openwrt", "Network", "Router", r"openwrt"),
+    ("Windows", "microsoft-windows", "Computers", "Windows computer", r"windows|\bwin ?1[01]\b"),
+    ("Ubuntu", "ubuntu-linux", "Computers", "Linux computer", r"ubuntu"),
+    ("Debian", "debian-linux", "Computers", "Linux computer", r"debian"),
+    ("Docker", "docker", "Tools", "Runs other apps", r"docker"),
+    ("PostgreSQL", "postgresql", "Tools", "Database", r"postgres"),
+    ("MariaDB", "mariadb", "Tools", "Database", r"mariadb|mysql"),
+    ("Samba", "samba-server", "Files", "Shared folders", r"samba|\bsmb\b"),
+    ("LanCache", "steam", "Files", "Game download cache", r"lan-?cache"),
+    ("Minecraft", "minecraft", "Games", "Game server", r"minecraft"),
+]
 TLS_PORTS = {443, 8443, 9443, 8007, 8971}
 PORTS = sorted({p for a in APPS for p in a[2]})
 
@@ -156,29 +172,70 @@ def is_open(ip, port):
         return False
 
 
+def recognise(port, body):
+    """Which app is this page? Returns (app or None, title)."""
+    title = re.sub(r"\s+", " ", (re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S) or ["", ""])[1]).strip()
+    for a in APPS:  # the page title is the best evidence, then the page itself on that app's usual port
+        if re.search(a[6], title, re.I):
+            return a, title
+    hits = [a for a in APPS if re.search(a[6], body, re.I)]
+    for a in hits:
+        if port in a[2] and (len(hits) < 5 or a[0] in ("Homepage", "Homarr")):  # a page that names many apps is some other dashboard
+            return a, title
+    return (next(a for a in APPS if a[0] == "Plex") if port == 32400 else None), title
+
+
 def look(ip, port):
     """Fetch the page behind an open port and name the app if we can."""
-    schemes = ("https", "http") if port in TLS_PORTS else ("http", "https")
-    for scheme in schemes:
+    for scheme in ("https", "http") if port in TLS_PORTS else ("http", "https"):
         base = "%s://%s%s" % (scheme, ip, "" if (scheme, port) in (("http", 80), ("https", 443)) else ":%d" % port)
         try:
-            status, text = fetch(base + "/", 4, 60000)
+            status, body = fetch(base + "/", 4, 60000)
         except Exception:
             continue
         if status == 400 and scheme == "http":
             continue  # usually "this port wants https"
-        title = re.sub(r"\s+", " ", (re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S) or ["", ""])[1]).strip()
-        for a in APPS:  # the page title is the best evidence, then the page itself on that app's usual port
-            if re.search(a[6], title, re.I):
-                return base, a, title
-        hits = [a for a in APPS if re.search(a[6], text, re.I)]
-        for a in hits:
-            if port in a[2] and (len(hits) < 5 or a[0] in ("Homepage", "Homarr")):  # a page that names many apps is some other dashboard
-                return base, a, title
-        if port == 32400:
-            return base, APPS[0], title
-        return base, None, title
+        app, title = recognise(port, body)
+        return base, app, title
     return None, None, ""
+
+
+def look_at(url):
+    """Somebody typed an address: does it answer, and what is it? Tries https too if they typed http."""
+    u = urlsplit(url)
+    for scheme in dict.fromkeys((u.scheme, "https", "http")):
+        try:
+            status, body = fetch("%s://%s%s" % (scheme, u.netloc, u.path or "/"), 5, 60000)
+        except Exception:
+            continue
+        if status == 400 and scheme == "http":
+            continue
+        app, _ = recognise(u.port or (443 if scheme == "https" else 80), body)
+        return {"up": status < 500, "url": scheme + url[len(u.scheme):], "app": card(app) if app else None}
+    return {"up": False, "url": url, "app": None}
+
+
+def card(a):
+    return {"name": a[0], "icon": a[1], "group": a[4], "desc": a[5]}
+
+
+def hint(name):
+    """What a container called this probably is, so nobody has to type it."""
+    a = next((a for a in APPS if re.search(a[6], name, re.I)), None)
+    if a:
+        return card(a)
+    q = next((q for q in QUIET if re.search(q[4], name, re.I)), None)
+    return {"name": q[0], "icon": q[1], "group": q[2], "desc": q[3]} if q else None
+
+
+def gateways(pve, nodes):
+    out = []
+    for n in nodes:
+        try:
+            out += [r.get("gateway") for r in pve.get("/nodes/%s/network" % quote(n), 8) or [] if r.get("gateway")]
+        except PveError:
+            pass
+    return list(dict.fromkeys(g for g in out if re.fullmatch(r"[\d.]+", g)))
 
 
 def discover(pve, guests, tiles):
@@ -208,12 +265,20 @@ def discover(pve, guests, tiles):
             if name in names or (known and not app):
                 continue  # one tile per app; ignore odd extra ports when we recognised something
             names.add(name)
-            guess = next((a for a in APPS if re.search(a[6], g["name"], re.I)), None) if not app else app
-            a = app or guess
-            found.append({"name": a[0] if a else name, "url": base + (a[3] if a and a[3] != "/" else ""), "icon": a[1] if a else "", "group": a[4] if a else "Other",
-                          "desc": a[5] if a else "", "guest": g["id"], "from": g["name"], "sure": bool(app)})
+            h = card(app) if app else hint(g["name"]) or {"name": name, "icon": "", "group": "Other", "desc": ""}
+            found.append({**h, "url": base + (app[3] if app and app[3] != "/" else ""), "guest": g["id"], "from": g["name"], "sure": bool(app)})
         if not rows and g["id"] not in linked:
-            blind.append({"id": g["id"], "name": g["name"], "why": "no web page found" if ips[g["id"]] else "couldn't read its address"})
+            blind.append({"id": g["id"], "from": g["name"], "why": "no web page found" if ips[g["id"]] else "couldn't read its address",
+                          **(hint(g["name"]) or {"name": g["name"], "icon": "", "group": "Other", "desc": ""}), "known": bool(hint(g["name"]))})
+    seen = {ip for v in ips.values() for ip in v}
+    for gw in gateways(pve, sorted({g["node"] for g in guests})):  # the router is often a VM that won't say its address, but Proxmox knows it
+        if gw in seen or {(gw, 443), (gw, 80)} & have:
+            continue
+        base, app, _ = next((r for r in (look(gw, p) for p in (443, 80) if is_open(gw, p)) if r[1]), (None, None, ""))
+        if app:
+            g = next((g for g in running if re.search(app[6], g["name"], re.I)), None)
+            found.append({**card(app), "url": base, "guest": g["id"] if g else "", "from": g["name"] if g else "your router", "sure": True})
+            blind = [b for b in blind if not g or b["id"] != g["id"]]
     return {"found": found, "blind": blind}
 
 
