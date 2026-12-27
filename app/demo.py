@@ -1,6 +1,8 @@
 """Made-up numbers, so anyone can look around without a Proxmox server: start it with DEMO=1."""
 import math, random, time
 
+from .events import Events
+
 GiB, TB = 1024 ** 3, 10 ** 12
 
 
@@ -66,4 +68,22 @@ def settings(d):
     d.update(title="Homelab", open_view=True, tiles=[{"id": "demo%d" % i, "name": n, "url": "http://192.0.2.%d" % (10 + i), "icon": ic, "desc": ds, "group": g, "check": "auto", "guest": gu}
                                                       for i, (n, ic, ds, g, gu) in enumerate(TILES)])
     d["pve"].update(url="https://192.0.2.1:8006", token="demo@pve!demo", secret="demo")
+    d["cameras"] = [{"id": k, "name": v[0], "src": "rtsp://192.0.2.50/%s" % k} for k, v in SCENES.items()]
     d["wan"] = {"vmid": "103", "dev": "net0"}
+
+
+SCENES = {"front": ("Front door", "scene-door.svg"), "drive": ("Driveway", "scene-drive.svg"), "yard": ("Back yard", "scene-yard.svg")}
+
+
+class DemoEvents(Events):
+    """Drawn pictures instead of real clips."""
+
+    def __init__(self):
+        super().__init__("/nowhere")
+        r, t = random.Random(4), time.time() - 260
+        for i in range(70):
+            cam = r.choice(list(SCENES))
+            kind = r.choice({"front": ["person", "person", "package"], "drive": ["vehicle", "person", "motion"], "yard": ["animal", "animal", "motion"]}[cam])
+            self.all.append({"id": "demo%d" % i, "cam": cam, "t": round(t), "sec": 20, "types": [kind], "thumb": "/static/" + SCENES[cam][1] + "#" + kind, "clip": None})
+            self.days.setdefault((cam, int(t // 86400)), {"seen": {}})["seen"][i] = self.all[-1]
+            t -= r.randint(400, 7000)

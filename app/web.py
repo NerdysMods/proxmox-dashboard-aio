@@ -3,7 +3,7 @@ import hmac, json, os, re, socket, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
-from . import __version__, alerts, auth, cameras, problems, tiles
+from . import __version__, alerts, auth, cameras, events, problems, tiles
 from .pve import PveError, Pve, clean_url, read_cert, try_key
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -114,8 +114,8 @@ def clean_look(v):
         if not isinstance(v.get(k), str) or v[k] not in tuple(ok):
             raise Bad("That layout doesn't look right")
         out[k] = v[k]
-    out.update({k: v.get(k) is True for k in ("stats", "desc", "strip")})
-    out["hide"] = [t for t in ("server", "storage", "backups") if t in (v.get("hide") or [])]
+    out.update({k: v.get(k) is True for k in ("stats", "desc", "strip")}, events=v.get("events") is not False)
+    out["hide"] = [t for t in ("events", "server", "storage", "backups") if t in (v.get("hide") or [])]
     order = v.get("order") or []
     if not isinstance(order, list) or len(order) > 200:
         raise Bad("That order doesn't look right")
@@ -126,7 +126,8 @@ def clean_look(v):
 class App:
     demo = False
 
-    def __init__(self, config, collector, checker, cams, sessions):
+    def __init__(self, config, collector, checker, cams, sessions, evs=None):
+        self.events = evs or events.Events()
         self.config, self.collector, self.checker, self.cams, self.sessions = config, collector, checker, cams, sessions
         self.alerts = alerts.Alerts(config, lambda: (self.problems(), bool(collector.snap["error"]) or not collector.snap["t"]))
         self.finding = threading.Lock()
@@ -144,7 +145,8 @@ class App:
         notes = [n for n in (self.alerts.error if cfg["alerts"]["url"] else "", self.cams.error if cfg["cameras"] else "") if n] if admin else []
         return {"now": time.time(), "version": __version__, "title": cfg["title"], "admin": admin, "demo": self.demo, "connected": bool(cfg["pve"]["secret"]), "snap": s,
                 "problems": self.problems(), "tiles": self.checker.view(cfg["tiles"]), "cameras": [{"id": c["id"], "name": c["name"]} for c in cfg["cameras"]],
-                "guests": cfg["guests"], "limits": cfg["limits"], "alerts": bool(cfg["alerts"]["url"]), "notes": notes, "look": cfg["look"]}
+                "guests": cfg["guests"], "limits": cfg["limits"], "alerts": bool(cfg["alerts"]["url"]), "notes": notes, "look": cfg["look"],
+                "events": self.events.view(cfg["cameras"])}
 
     def settings(self):
         c = self.config.get()
@@ -276,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         self.send_response(status)
-        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(body))), ("Cache-Control", "no-store" if ctype == "application/json" else "no-cache"),
+        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(body))), *(() if dict(extra).get("Cache-Control") else (("Cache-Control", "no-store" if ctype == "application/json" else "no-cache"),)),
                      ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", csp), *extra):
             self.send_header(k, v)
         self.end_headers()
@@ -302,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, *a.files[p[8:]])
             if p == "/api/state":
                 return self.reply(200, {"setup": bool(a.config.d["password"]) or a.demo, "view": self.viewer(), "admin": self.admin(), "title": a.config.d["title"] if self.viewer() else "", "look": a.config.d["look"]})
-            if p.startswith("/api/") or p.startswith("/cams/"):
+            if p.startswith(("/api/", "/cams/", "/events/")):
                 if not self.viewer():
                     return self.reply(401, {"error": "Please sign in"})
                 if p == "/api/data":
@@ -310,6 +312,12 @@ class Handler(BaseHTTPRequestHandler):
                 if p == "/api/history":
                     node = (parse_qs(u.query).get("node") or [""])[0]
                     return self.reply(200, a.collector.history(node))
+                if p == "/api/events":
+                    q = {k: x[0] for k, x in parse_qs(u.query).items()}
+                    before = float(q["before"]) if re.fullmatch(r"\d{1,12}(\.\d{1,6})?", q.get("before", "")) else None
+                    return self.reply(200, a.events.page(before, q.get("cam", "")[:64], q.get("type", "")[:20]))
+                if p.startswith("/events/"):
+                    return self.event_file(p)
                 if p == "/cams/api/ws":
                     return cameras.tunnel(self, u.query, a.config.get()["cameras"])
                 if p.startswith("/cams/") and p[6:] in cameras.PLAYER:
@@ -331,6 +339,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(500, {"error": "Something went wrong (%s)" % type(e).__name__})
             except OSError:
                 pass
+
+    def event_file(self, p):
+        f = self.app.events.file(p)
+        if not f:
+            return self.reply(404, {"error": "Not found"})
+        small = self.app.events.shrink(f[1]) if f[0] == "small.jpg" else None
+        if small:
+            return self.reply(200, small, "image/jpeg", [("Cache-Control", "private, max-age=86400")])
+        events.send(self, f[1], "video/mp4" if f[0] == "clip.mp4" else "image/jpeg")
 
     def body(self):
         try:

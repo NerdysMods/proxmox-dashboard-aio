@@ -1,5 +1,5 @@
 import getpass, os, sys
-from . import auth, cameras, collect, store, tiles, web
+from . import auth, cameras, collect, events, store, tiles, web
 
 
 def main():
@@ -18,14 +18,16 @@ def main():
         config = store.Config.__new__(store.Config)
         config.d, config.save = copy.deepcopy(store.DEFAULTS), lambda: None
         demo.settings(config.d)
-        app = web.App(config, demo.Demo(), demo.DemoChecker(), cameras.Sync(config), auth.Sessions())
+        app = web.App(config, demo.Demo(), demo.DemoChecker(), cameras.Sync(config), auth.Sessions(), demo.DemoEvents())
         app.demo = True
     else:
         config = store.Config()
         parts = collect.Collector(config), tiles.Checker(config), cameras.Sync(config)
         for t in parts:
             t.start()
-        app = web.App(config, *parts, auth.Sessions())
+        evs = events.Events()
+        evs.start()
+        app = web.App(config, *parts, auth.Sessions(), evs)
         app.alerts.start()
     port = int(os.environ.get("PORT", "8080"))
     print("proxmox-dashboard-aio is ready on port %d" % port, flush=True)
