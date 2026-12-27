@@ -2,7 +2,7 @@ import http.client, json, os, tempfile, threading, time, unittest
 
 TMP = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = TMP
-from app import alerts, auth, cameras, collect, problems, pve, store, tiles, web  # noqa: E402
+from app import alerts, auth, cameras, collect, events, problems, pve, store, tiles, web  # noqa: E402
 from tests import fake_pve  # noqa: E402
 
 
@@ -359,6 +359,101 @@ class SettingsPage(Base):
         self.col.snap = self.col.read(self.config.get())
         keys = {p["key"] for p in self.app.problems()}
         self.assertTrue({"temp:pve1", "fan:pve1:1"} <= keys)
+
+
+class CameraEvents(Base):
+    def setUp(self):
+        super().setUp()
+        self.rec = tempfile.mkdtemp()
+        self.now = time.time()
+        self.app.events = events.Events(self.rec)
+        self.ready()
+
+    def add(self, cam, ago, eid, labels=("person",), **k):
+        t = time.gmtime(self.now - ago)
+        d = os.path.join(self.rec, cam, time.strftime("%Y-%m-%d", t), "detections", eid)
+        os.makedirs(d)
+        for name in ("thumb.jpg", "clip.mp4"):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(b"0123456789")
+        e = {"startUtc": time.strftime("%Y-%m-%dT%H:%M:%S", t) + ".1234567Z", "labels": list(labels), "ongoing": False, "hasClip": True, "hasThumb": True, "clipSeconds": 12.5, **k}
+        with open(os.path.join(d, "event.json"), "w") as f:
+            json.dump(e, f)
+        return d
+
+    def test_newest_first_with_filters_and_pages(self):
+        for i in range(60):
+            self.add("cam1" if i % 2 else "cam2", 100 + i * 3600, "%06d-ab12" % i, ["motion"] if i % 3 else ["person", "motion"])
+        self.app.events.scan()
+        s, r = self.ask("GET", "/api/events")
+        self.assertEqual((s, len(r["events"]), r["more"]), (200, 48, True))
+        self.assertEqual([e["t"] for e in r["events"]], sorted((e["t"] for e in r["events"]), reverse=True))
+        r2 = self.ask("GET", "/api/events?before=%s" % r["events"][-1]["t"])[1]
+        self.assertEqual((len(r2["events"]), r2["more"]), (12, False))
+        self.assertFalse({e["id"] for e in r["events"]} & {e["id"] for e in r2["events"]})
+        only = self.ask("GET", "/api/events?cam=cam1&type=person")[1]["events"]
+        self.assertTrue(only and all(e["cam"] == "cam1" and e["types"] == ["person"] for e in only))
+        v = self.ask("GET", "/api/data")[1]["events"]
+        self.assertEqual((v["on"], v["count"], len(v["latest"]), v["types"]), (True, 60, 6, ["person", "motion"]))
+        self.assertTrue(all(e["types"] == ["person"] for e in v["latest"]))
+
+    def test_cameras_are_matched_by_name(self):
+        self.add("cam1", 50, "000001-aaaa")
+        self.add("cam10", 60, "000002-aaaa")
+        self.app.events.scan()
+        self.ask("POST", "/api/settings", {"cameras": [{"name": "Front door", "src": "rtsp://192.0.2.5:8654/cam1/mainStream"}]})
+        c = self.ask("GET", "/api/data")[1]["events"]["cams"]
+        self.assertEqual((c["cam1"]["name"], c["cam10"]["name"], len(c["cam1"]["recent"])), ("Front door", "cam10", 1))
+        self.assertEqual(c["cam1"]["id"], self.config.get()["cameras"][0]["id"])
+
+    def test_wait_for_the_recording_and_notice_deletions(self):
+        import shutil
+        d = self.add("cam1", 5, "000001-aaaa", ongoing=True, hasClip=False)
+        ev = self.app.events
+        ev.scan()
+        self.assertEqual(ev.all, [])
+        with open(os.path.join(d, "event.json")) as f:
+            e = json.load(f)
+        with open(os.path.join(d, "event.json"), "w") as f:
+            json.dump({**e, "ongoing": False, "hasClip": True}, f)
+        ev.scan()
+        self.assertEqual(len(ev.all), 1)
+        with open(os.path.join(self.add("cam1", 4, "000002-aaaa"), "event.json"), "w") as f:
+            f.write("{broken")
+        ev.scan()
+        self.assertEqual(len(ev.all), 1)
+        shutil.rmtree(os.path.join(self.rec, "cam1"))
+        ev.scan()
+        self.assertEqual((ev.all, ev.view([])), ([], {"on": False}))
+
+    def test_clips_need_a_sign_in_and_stay_in_the_folder(self):
+        self.add("cam1", 5, "000001-aaaa")
+        self.app.events.scan()
+        u = self.app.events.all[0]["clip"]
+        self.assertEqual((self.ask("GET", u)[0], self.head["Content-Type"]), (200, "video/mp4"))
+        self.assertEqual(self.ask("GET", u, cookie="")[0], 401)
+        self.assertEqual(self.ask("GET", "/api/events", cookie="")[0], 401)
+        for bad in ("/events/../../../etc/passwd", u.replace("clip.mp4", "event.json"), u.replace("cam1", ".."), u.replace("cam1", "..%2f.."), u + "/../thumb.jpg", u.replace("000001-aaaa", "000009-aaaa")):
+            self.assertEqual(self.ask("GET", bad)[0], 404, bad)
+        for rng, want in (("bytes=2-4", (206, "bytes 2-4/10", "3")), ("bytes=7-", (206, "bytes 7-9/10", "3")), ("bytes=-2", (206, "bytes 8-9/10", "2")), ("bytes=5-99", (206, "bytes 5-9/10", "5")), ("bytes=50-", (416, "bytes */10", "0"))):
+            s = self.ask("GET", u, headers={"Range": rng})[0]
+            self.assertEqual((s, self.head["Content-Range"], self.head["Content-Length"]), want, rng)
+
+    def test_small_pictures(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow isn't installed")
+        d = self.add("cam1", 5, "000001-aaaa")
+        Image.new("RGB", (3000, 1700), "red").save(os.path.join(d, "thumb.jpg"))
+        self.app.events.scan()
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=20)
+        c.request("GET", self.app.events.all[0]["thumb"], headers={"Cookie": self.cookie})
+        r = c.getresponse()
+        import io
+        im = Image.open(io.BytesIO(r.read()))
+        c.close()
+        self.assertEqual((r.status, im.size[0], r.headers.get_all("Cache-Control")), (200, 640, ["private, max-age=86400"]))
 
 
 class DemoMode(Base):
