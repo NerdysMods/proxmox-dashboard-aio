@@ -1,0 +1,282 @@
+import http.client, json, os, tempfile, threading, time, unittest
+
+TMP = tempfile.mkdtemp()
+os.environ["DATA_DIR"] = TMP
+from app import alerts, auth, cameras, collect, problems, pve, store, tiles, web  # noqa: E402
+from tests import fake_pve  # noqa: E402
+
+
+def cfg(**k):
+    c = json.loads(json.dumps(store.DEFAULTS))
+    c["pve"]["secret"] = "x"
+    c.update(k)
+    return c
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        for f in os.listdir(TMP):
+            if f.endswith(".json"):
+                os.remove(os.path.join(TMP, f))
+        self.st = fake_pve.State()
+        self.fake = fake_pve.start(self.st, TMP)
+        self.addr = "https://127.0.0.1:%d" % self.fake.server_address[1]
+        self.config = store.Config()
+        self.col = collect.Collector(self.config)
+        self.chk = tiles.Checker(self.config)
+        self.app = web.App(self.config, self.col, self.chk, cameras.Sync(self.config), auth.Sessions())
+        self.srv = web.Server(("127.0.0.1", 0), self.app)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.cookie = ""
+
+    def tearDown(self):
+        for s in (self.srv, self.fake):
+            s.shutdown()
+            s.server_close()
+
+    def ask(self, method, path, body=None, headers=None, cookie=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=20)
+        h = {"Cookie": self.cookie if cookie is None else cookie}
+        if method == "POST":
+            h.update({"X-Dash": "1", "Content-Type": "application/json"})
+        h.update(headers or {})
+        c.request(method, path, json.dumps(body if body is not None else {}) if method == "POST" else None, h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        if r.getheader("Set-Cookie"):
+            self.cookie = r.getheader("Set-Cookie").split(";")[0]
+        self.head = r.headers
+        try:
+            return r.status, json.loads(raw)
+        except ValueError:
+            return r.status, raw.decode()
+
+    def ready(self):
+        self.assertEqual(self.ask("POST", "/api/setup", {"password": "correct horse"})[0], 200)
+        s, r = self.ask("POST", "/api/connect", {"url": self.addr, "token": fake_pve.TOKEN, "secret": fake_pve.SECRET})
+        self.assertEqual(s, 200, r)
+        self.col.snap = self.col.read(self.config.get())
+        return r
+
+
+class SignIn(Base):
+    def test_nothing_is_visible_before_signing_in(self):
+        self.assertEqual(self.ask("GET", "/api/data")[0], 401)
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        for p in ("/api/data", "/api/settings", "/api/history?node=pve1", "/cams/stream.html", "/cams/api/ws?src=x"):
+            self.assertEqual(self.ask("GET", p, cookie="")[0], 401, p)
+        for p in ("/api/settings", "/api/connect", "/api/disconnect", "/api/discover", "/api/password", "/api/alerts/test", "/api/logout"):
+            self.assertEqual(self.ask("POST", p, cookie="")[0], 401, p)
+
+    def test_setup_only_works_once_and_needs_a_real_password(self):
+        self.assertEqual(self.ask("POST", "/api/setup", {"password": "short"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/setup", {"password": "correct horse"})[0], 200)
+        self.assertEqual(self.ask("POST", "/api/setup", {"password": "someone else"}, cookie="")[0], 403)
+        self.assertNotIn("correct horse", open(os.path.join(TMP, "config.json")).read())
+        self.assertEqual(os.stat(os.path.join(TMP, "config.json")).st_mode & 0o777, 0o600)
+
+    def test_wrong_passwords_get_locked_out(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        for _ in range(10):
+            self.assertEqual(self.ask("POST", "/api/login", {"password": "nope"}, cookie="")[0], 401)
+        self.assertEqual(self.ask("POST", "/api/login", {"password": "correct horse"}, cookie="")[0], 429)
+
+    def test_other_websites_cant_press_buttons(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        self.assertEqual(self.ask("POST", "/api/settings", {"title": "Hacked"}, headers={"X-Dash": ""})[0], 403)
+
+    def test_changing_the_password_signs_others_out(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        old = self.cookie
+        self.assertEqual(self.ask("POST", "/api/password", {"old": "wrong", "password": "battery staple"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/password", {"old": "correct horse", "password": "battery staple"})[0], 200)
+        self.assertEqual(self.ask("GET", "/api/settings", cookie=old)[0], 401)
+        self.assertEqual(self.ask("GET", "/api/settings")[0], 200)
+
+    def test_open_view_shows_numbers_but_not_settings(self):
+        self.ready()
+        self.ask("POST", "/api/settings", {"open_view": True})
+        s, d = self.ask("GET", "/api/data", cookie="")
+        self.assertEqual((s, d["admin"]), (200, False))
+        self.assertNotIn(fake_pve.SECRET, json.dumps(d))
+        self.assertEqual(self.ask("GET", "/api/settings", cookie="")[0], 401)
+
+    def test_files_outside_static_are_not_served(self):
+        for p in ("/static/../web.py", "/static/..%2fweb.py", "/cams/api/streams", "/cams/../api/streams"):
+            self.assertIn(self.ask("GET", p)[0], (401, 404), p)
+
+
+class Proxmox(Base):
+    def test_only_get_requests_are_ever_sent(self):
+        self.ready()
+        self.app.discover()
+        self.col.history("pve1")
+        self.assertTrue(self.st.seen)
+        self.assertEqual([x for x in self.st.seen if not x.startswith("GET ")], [])
+
+    def test_wrong_key_address_and_name(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        bad = {"url": self.addr, "token": fake_pve.TOKEN, "secret": "wrong"}
+        self.assertIn("didn't accept the key", self.ask("POST", "/api/connect", bad)[1]["error"])
+        self.assertIn("should look like", self.ask("POST", "/api/connect", {**bad, "token": "dash"})[1]["error"])
+        self.assertIn("Can't reach", self.ask("POST", "/api/connect", {**bad, "url": "https://127.0.0.1:9"})[1]["error"])
+        self.assertIn("doesn't look right", self.ask("POST", "/api/connect", {**bad, "url": "ftp://x"})[1]["error"])
+
+    def test_key_that_sees_nothing_or_too_much(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        good = {"url": self.addr, "token": fake_pve.TOKEN, "secret": fake_pve.SECRET}
+        self.st.perms = {}
+        self.assertIn("isn't allowed to look", self.ask("POST", "/api/connect", good)[1]["error"])
+        self.st.perms = {"/": {"Sys.Audit": 1, "VM.Audit": 1, "Datastore.Audit": 1, "VM.PowerMgmt": 1}}
+        self.assertEqual(self.ask("POST", "/api/connect", good)[1]["extra"], ["VM.PowerMgmt"])
+
+    def test_a_different_certificate_never_gets_the_key(self):
+        self.ready()
+        p = self.config.get()["pve"]
+        self.assertEqual(len(p["fingerprint"]), 64)
+        n = len(self.st.seen)
+        with self.assertRaises(pve.PveError) as e:
+            pve.Pve(p["url"], p["token"], p["secret"], "0" * 64).get("/version")
+        self.assertEqual((e.exception.kind, len(self.st.seen)), ("cert", n))
+
+    def test_address_shapes(self):
+        for a, b in (("192.168.1.10", "https://192.168.1.10:8006"), ("https://pve.lan", "https://pve.lan:8006"), ("https://pve.lan:443/", "https://pve.lan:443"), ("[fd00::1]", "https://[fd00::1]:8006")):
+            self.assertEqual(pve.clean_url(a), b)
+
+    def test_numbers(self):
+        self.ready()
+        s = self.col.snap
+        self.assertEqual([g["name"] for g in s["guests"]], ["media", "photos", "smart-home", "old-box"])  # no templates
+        self.assertAlmostEqual(s["guests"][0]["cpu"], 25)  # half of its 4 cores, on an 8 core server
+        self.assertEqual([x["name"] for x in s["storages"]], ["bigdrive", "bigdrive-too", "local", "tank-vm"])
+        self.assertEqual((s["nodes"][0]["updates"], s["pools"][0]["scrub"]["errors"], s["disks"][1]["life"]), (2, 0, 97))
+        h = self.col.history("pve1")
+        self.assertTrue(280 <= len(h) <= 290)
+        self.assertAlmostEqual(h[5]["in"], 1.0)
+        self.assertEqual(self.col.history("../nope"), [])
+
+    def test_backups_come_from_the_logs(self):
+        self.ready()
+        b = self.col.snap["backups"]
+        self.assertEqual((b["100"]["ok"]["where"], b["100"]["ok"]["size"]), ("bigdrive", int(1.5 * 1024 ** 3)))
+        self.assertEqual(b["101"]["last"]["t"] - b["100"]["ok"]["t"], 600)
+        self.assertIn("No space left", b["101"]["last"]["error"])
+        self.assertIsNone(b["101"]["ok"])
+        self.assertEqual(b["102"]["ok"]["where"], "Proxmox Backup Server")
+
+    def test_internet_speed(self):
+        self.ready()
+        self.assertEqual(self.ask("POST", "/api/settings", {"wan": {"vmid": "102", "dev": "net1"}})[0], 200)
+        self.col.read(self.config.get())
+        time.sleep(1.1)
+        n = self.col.read(self.config.get())["net"]
+        self.assertAlmostEqual(n["down"], 100, delta=3)
+        self.assertAlmostEqual(n["up"], 10, delta=1)
+
+
+class Finding(unittest.TestCase):
+    def run_find(self, change=None, tiles_=(), **c):
+        st = fake_pve.State()
+        d = tempfile.mkdtemp()
+        f = fake_pve.start(st, d)
+        if change:
+            change(st)
+        a = "https://127.0.0.1:%d" % f.server_address[1]
+        conf = store.Config()
+        conf.d = cfg(**c)
+        conf.d["pve"] = {"url": a, "token": fake_pve.TOKEN, "secret": fake_pve.SECRET, "fingerprint": pve.read_cert(a)["fingerprint"]}
+        snap = collect.Collector(conf).read(conf.get())
+        f.shutdown()
+        f.server_close()
+        return {p["key"]: p for p in problems.find(snap, conf.d, list(tiles_), time.time())}
+
+    def test_normal(self):
+        p = self.run_find()
+        # photos failed, smart-home is old, old-box was never backed up; nothing else
+        self.assertEqual(set(p), {"bfail:101", "bold:102", "bnone:103"})
+        self.assertEqual(p["bold:102"]["text"], "No smart-home backup in 21 days")
+
+    def test_ignored(self):
+        o = {k: {"no_backup_ok": True, "off_ok": True} for k in ("101", "102", "103")}
+        self.assertEqual(self.run_find(guests=o), {})
+
+    def test_problems(self):
+        def broken(s):
+            s.guests[0]["status"] = "stopped"
+            s.guests[1]["disk"] = int(9.6 * 1024 ** 3)
+            s.pool, s.disk, s.store = "DEGRADED", "FAILED", 860
+        p = self.run_find(broken, tiles_=[{"id": "t", "name": "Movies", "status": "down"}])
+        self.assertTrue({"off:100", "disk:101", "pool:pve1:tank", "smart:pve1:/dev/sda", "full:pve1:bigdrive", "tile:t"} <= set(p))
+        self.assertNotIn("full:pve1:bigdrive-too", p)  # the same drive under a second name
+        self.assertEqual((p["disk:101"]["level"], p["full:pve1:bigdrive"]["level"]), ("bad", "warn"))
+        self.assertNotIn("off:103", p)  # not set to start with the server
+
+    def test_offline_proxmox_is_one_problem(self):
+        snap = {"t": time.time() - 900, "error": {"kind": "offline", "text": "Can't reach Proxmox"}, "nodes": [], "guests": [], "storages": [], "pools": [], "disks": [], "backups": {}, "sensors": {}}
+        self.assertEqual([p["key"] for p in problems.find(snap, cfg(), [], time.time())], ["pve:offline"])
+
+
+class Alerting(unittest.TestCase):
+    def go(self, seq, blind=()):
+        out, st = [], {}
+        for i, p in enumerate(seq, 1):
+            alerts.step(p, st, lambda *a: out.append((i, a[0])), i in blind)
+        return out
+
+    def test_steps(self):
+        hot = lambda n, l="warn": [{"level": l, "tab": "server", "text": "CPU is hot: %d" % n, "key": "temp"}]
+        self.assertEqual(self.go([hot(81)] * 3 + [[]] * 12), [])                                      # a short spike stays quiet
+        self.assertEqual(self.go([hot(80 + i) for i in range(20)] + [[]] * 12), [(5, "CPU is hot: 84"), (30, "Fixed")])  # one alert, one all-clear
+        self.assertEqual(self.go([hot(82)] * 6 + [hot(90, "bad")] * 4), [(5, "CPU is hot: 82"), (7, "CPU is hot: 90")])  # speaks up again if it gets worse
+        self.assertEqual(self.go([hot(82)] * 6 + [[]] * 30, blind=range(7, 40)), [(5, "CPU is hot: 82")])  # never "fixed" while Proxmox is silent
+
+
+class SettingsPage(Base):
+    def test_bad_values_are_refused(self):
+        self.ready()
+        t = {"name": "X", "url": "http://a"}
+        for body in ({"tiles": [{**t, "url": "javascript:alert(1)"}]}, {"tiles": [{**t, "icon": "javascript:x"}]}, {"tiles": [{**t, "name": ""}]}, {"tiles": [{**t, "check": "tcp://a"}]}, {"tiles": "x"}, {"tiles": [{**t, "check": "file:///etc/passwd"}]},
+                     {"cameras": [{"name": "c", "src": "exec:rm -rf /"}]}, {"cameras": [{"name": "c", "src": "ffmpeg:x"}]}, {"limits": {"storage": 5, "backup_days": 1, "temp": 80}}, {"alerts": {"url": "https://ntfy.sh/"}},
+                     {"wan": {"vmid": "1", "dev": ""}}, {"password": "x"}, {"pve": {}}):
+            s, r = self.ask("POST", "/api/settings", body)
+            self.assertEqual(s, 400, (body, r))
+        self.assertEqual(self.config.get()["tiles"], [])
+
+    def test_camera_passwords_stay_on_the_server(self):
+        self.ready()
+        src = "rtsp://admin:hunter2@192.0.2.5/main"
+        s, r = self.ask("POST", "/api/settings", {"cameras": [{"name": "Door", "src": src}]})
+        self.assertNotIn("hunter2", json.dumps(r) + json.dumps(self.ask("GET", "/api/data")[1]))
+        r["cameras"][0]["name"] = "Front door"
+        self.ask("POST", "/api/settings", {"cameras": r["cameras"]})
+        self.assertEqual(self.config.get()["cameras"][0]["src"], src)
+        self.assertEqual(self.config.get()["cameras"][0]["name"], "Front door")
+
+    def test_secrets_never_leave(self):
+        self.ready()
+        self.ask("POST", "/api/settings", {"alerts": {"url": "https://ntfy.sh/topic", "token": "tk_abc"}})
+        r = json.dumps(self.ask("GET", "/api/settings")[1])
+        self.assertNotIn(fake_pve.SECRET, r)
+        self.assertNotIn("tk_abc", r)
+
+    def test_sensors(self):
+        self.ready()
+        b = {"node": "pve1", "temp": 91, "fans": [900, 0], "watts": 120, "junk": "x"}
+        self.assertEqual(self.ask("POST", "/api/sensors", b, headers={"X-Sensor-Key": "nope"})[0], 403)
+        self.assertEqual(self.ask("POST", "/api/sensors", b, headers={"X-Sensor-Key": self.config.d["sensor_key"]}, cookie="")[0], 200)
+        self.col.snap = self.col.read(self.config.get())
+        keys = {p["key"] for p in self.app.problems()}
+        self.assertTrue({"temp:pve1", "fan:pve1:1"} <= keys)
+
+
+class Apps(unittest.TestCase):
+    def test_every_app_is_well_formed(self):
+        import re
+        for a in tiles.APPS:
+            self.assertRegex(a[1], r"^[a-z0-9.-]+$")
+            self.assertTrue(re.search(a[6], a[0], re.I), a[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
