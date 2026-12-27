@@ -6,6 +6,8 @@ from .pve import PveError
 
 # name, icon (dashboard-icons), ports, path, group, description, words in the page that prove it
 APPS = [
+    ("Homepage", "homepage", [3000], "/", "Tools", "Dashboard", r"/homepage\.ico|gethomepage|^homepage$"),
+    ("Homarr", "homarr", [7575], "/", "Tools", "Dashboard", r"\bhomarr\b"),
     ("Plex", "plex", [32400], "/web", "Media", "Movies and TV", r"plex"),
     ("Jellyfin", "jellyfin", [8096], "/", "Media", "Movies and TV", r"jellyfin"),
     ("Emby", "emby", [8096], "/", "Media", "Movies and TV", r"\bemby\b"),
@@ -169,8 +171,9 @@ def look(ip, port):
         for a in APPS:  # the page title is the best evidence, then the page itself on that app's usual port
             if re.search(a[6], title, re.I):
                 return base, a, title
-        for a in APPS:
-            if port in a[2] and re.search(a[6], text, re.I):
+        hits = [a for a in APPS if re.search(a[6], text, re.I)]
+        for a in hits:
+            if port in a[2] and (len(hits) < 5 or a[0] in ("Homepage", "Homarr")):  # a page that names many apps is some other dashboard
                 return base, a, title
         if port == 32400:
             return base, APPS[0], title
