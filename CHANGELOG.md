@@ -2,6 +2,10 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.2.3 (December 27, 2026)
+
+- New pictures from a real server that runs this dashboard. Nothing in the dashboard itself changed.
+
 ## 0.2.2 (December 27, 2026)
 
 - The demo now has the Settings tab, so you can look at it before you install. Nothing can be changed there.

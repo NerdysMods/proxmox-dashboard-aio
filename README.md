@@ -67,13 +67,11 @@ And this is the top of the **Settings** tab:
 
 ## My own setup
 
-The pictures above use made-up numbers. These are from my real server, with the cameras and private details blurred.
+The pictures above use made-up numbers. These are from my real server, using the Black look, with the cameras and private details blurred.
 
 ![My home page, with the cameras blurred](docs/my-home.png)
 
-<img src="docs/my-server.png" width="420" alt="My Server tab"> <img src="docs/my-storage.png" width="420" alt="My Storage tab">
-
-Mine is the hand-built version this project came from. It runs on [Homepage](https://gethomepage.dev), so it looks a little different, and a few things on it aren't in this project: the row of camera clips, and the numbers from Uptime Kuma, Scrutiny and Pi-hole. You don't need any of those to use this.
+<img src="docs/my-storage.png" width="480" alt="My Storage tab"> <img src="docs/my-server.png" width="300" alt="My Server tab">
 
 ## If it didn't find something
 
