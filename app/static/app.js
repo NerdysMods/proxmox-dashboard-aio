@@ -50,6 +50,40 @@ document.addEventListener("error", e => { // no icon with that name (or no inter
   const s = document.createElement("span"); s.className = "ico letter"; s.textContent = i.dataset.l; i.replaceWith(s);
 }, true);
 
+// ---- colors and layout ----
+// People pick two colors. Everything else is worked out from them, so text stays readable on any background.
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), hex = c => "#" + c.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+const mix = (a, b, t) => { a = rgb(a); b = rgb(b); return hex(a.map((v, i) => v + (b[i] - v) * t)); };
+const lum = h => { const c = rgb(h).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+const contrast = (a, b) => { a = lum(a); b = lum(b); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+const reach = (from, to, need, on) => { let c = from; for (let t = 0.05; t <= 1.001 && Math.min(...on.map(o => contrast(c, o))) < need; t += 0.05) c = mix(from, to, Math.min(1, t)); return c; };
+const hue = h => { const [r, g, b] = rgb(h), x = Math.max(r, g, b), d = x - Math.min(r, g, b); return d < 24 ? null : (60 * (x === r ? (g - b) / d : x === g ? 2 + (b - r) / d : 4 + (r - g) / d) + 360) % 360; };
+function palette(l) {
+  const dark = contrast("#ffffff", l.bg) >= contrast("#000000", l.bg), end = dark ? "#ffffff" : "#000000";
+  const mid = dark && contrast("#ffffff", mix(l.bg, "#ffffff", 0.11)) < 5; // on mid-tones a lighter card would wash the text out, so make it darker
+  const card = dark ? mix(l.bg, mid ? "#000000" : "#ffffff", mid ? 0.12 : 0.05) : mix(l.bg, "#ffffff", 0.75), raised = dark ? mix(l.bg, mid ? "#000000" : "#ffffff", mid ? 0.2 : 0.06) : "#ffffff", on = [l.bg, card, raised];
+  const ink = reach(dark ? "#e2e8f0" : "#1e293b", end, 7, on), dim = reach(mix(ink, l.bg, 0.3), end, 4.6, on), hu = hue(l.accent), warm = hu != null && (hu < 75 || hu > 330);
+  let btn = l.accent, btnink = "#ffffff"; const deep = reach(btn, "#000000", 4.6, ["#ffffff"]);
+  if (contrast(btn, "#ffffff") < 2.6) btnink = "#111111"; else btn = deep;
+  return { dark, accent: reach(l.accent, end, 3.05, on), accent2: reach(warm ? "#338ced" : "#e76624", end, 3.05, on), vars: { "--bg": l.bg, "--fg": dark ? "255 255 255" : "15 23 42", "--ink": ink, "--dim": dim, "--card": mid ? "rgb(0 0 0 / .12)" : dark ? "rgb(255 255 255 / .05)" : "rgb(255 255 255 / .75)",
+    "--field": dark ? "rgb(0 0 0 / .22)" : "rgb(15 23 42 / .05)", "--solid": dark ? mix(l.bg, "#000000", 0.4) : "#ffffff", "--raised": raised, "--link": reach(l.accent, end, 4.6, on.concat(dark && !mid ? mix(l.bg, "#ffffff", 0.11) : [])), "--btn": btn, "--btnink": btnink, "--err": reach("#dc3c3d", end, 4.6, on) } };
+}
+let LOOK = null, LOOKED = "";
+function look(l) {
+  const k = JSON.stringify(l); if (!l || k === LOOKED) return; LOOKED = k; LOOK = l;
+  const p = palette(l), r = document.documentElement;
+  Object.entries({ ...p.vars, "--accent": p.accent, "--accent2": p.accent2, "--tile": { s: "175px", m: "240px", l: "330px" }[l.size], "--page": { normal: "1320px", wide: "1800px", full: "none" }[l.width] }).forEach(x => r.style.setProperty(x[0], x[1]));
+  r.style.colorScheme = p.dark ? "dark" : "light"; r.className = "sz-" + l.size;
+  try { localStorage.setItem("look", k); } catch (e) { /* private window: it just loads a moment later */ }
+}
+try { look(JSON.parse(localStorage.getItem("look"))); } catch (e) { /* first visit */ }
+const NAMED = { "*cameras": "Cameras", "*server": "Server numbers" };
+// Section names from top to bottom. New ones go last, with the cameras after the apps
+function sections(tiles, cams, l) {
+  const all = [...(l.strip ? ["*server"] : []), ...new Set(tiles.map(t => t.group)), ...(cams.length ? ["*cameras"] : [])], o = l.order.filter(x => all.includes(x));
+  return o.concat(all.filter(x => !o.includes(x)));
+}
+
 let D = null, H = {}, node = "", drawn = "", misses = 0, timer = 0;
 const TABS = [["home", "Home"], ["server", "Server"], ["storage", "Storage"], ["backups", "Backups"], ["settings", "Settings"]];
 const tab = () => { const h = location.hash.slice(1).split("/")[0]; return TABS.some(t => t[0] === h) ? h : "home"; };
@@ -63,17 +97,27 @@ function tileHtml(t) {
   const g = t.guest && D.snap.guests.find(x => x.id === t.guest), off = g && g.status !== "running";
   const st = off || t.status === "down" ? "down" : t.status === "up" || (t.status === "off" && g) ? "up" : t.status;
   const word = { up: "Up", down: off ? "Container is off" : "Down", checking: "Checking", off: "Not checked" }[st];
-  const inner = icon(t) + '<span class="tx"><b>' + esc(t.name) + "</b><span>" + esc(t.desc) + '</span></span><i class="st s-' + st + '" title="' + word + '"></i><span class="vh">' + word + "</span>" +
-    (g && !off ? '<span class="mini"><span>CPU ' + small(g.cpu) + "%</span><span>Memory " + mem(g.mem) + "</span></span>" : "");
+  const inner = icon(t) + '<span class="tx"><b>' + esc(t.name) + "</b>" + (t.desc && LOOK.desc ? "<span>" + esc(t.desc) + "</span>" : "") + '</span><i class="st s-' + st + '" title="' + word + '"></i><span class="vh">' + word + "</span>" +
+    (g && !off && LOOK.stats ? '<span class="mini"><span>CPU ' + small(g.cpu) + "%</span><span>Memory " + mem(g.mem) + "</span></span>" : "");
   return t.url ? '<a class="tile' + (st === "down" ? " isdown" : "") + '" href="' + esc(t.url) + '" target="_blank" rel="noopener noreferrer">' + inner + "</a>" : '<div class="tile' + (st === "down" ? " isdown" : "") + '">' + inner + "</div>";
 }
+const camsHtml = () => '<div class="grid tiles"><button type="button" class="tile" data-wall>' + icon({ name: "All" }) + '<span class="tx"><b>All cameras</b>' + (LOOK.desc ? "<span>Watch them together</span>" : "") + "</span></button>" +
+  D.cameras.map((c, i) => '<button type="button" class="tile" data-cam="' + i + '">' + icon({ name: c.name }) + '<span class="tx"><b>' + esc(c.name) + "</b>" + (LOOK.desc ? "<span>Live view</span>" : "") + "</span></button>").join("") + "</div>";
+function stripHtml() {
+  const s = D.snap, up = s.nodes.filter(n => n.online); if (!up.length) return "";
+  const sum = f => up.reduce((a, n) => a + f(n), 0), cpu = sum(n => n.cpu * n.cores) / (sum(n => n.cores) || 1), m = sum(n => n.mem), mm = sum(n => n.maxmem), st = s.storages.filter(x => x.active && x.total).map(x => ({ x, u: pct(x.used, x.total), lim: D.limits.storages[x.name] || D.limits.storage })).sort((a, b) => b.u - a.u)[0];
+  const c = [card("CPU", num(cpu) + "%", "of " + plural(sum(n => n.cores), "thread"), bar(cpu, 85, 95)), card("Memory", num(pct(m, mm)) + "%", mem(m) + " of " + mem(mm), bar(pct(m, mm), 90, 95))];
+  if (st) c.push(card("Fullest storage", num(st.u) + "%", st.x.name + ", " + size(st.x.total - st.x.used) + " free", bar(st.u, st.lim, Math.max(95, st.lim + 3))));
+  c.push(s.net ? card("Internet", small(s.net.down) + " Mbps", "down, and " + small(s.net.up) + " Mbps up") : card("Running", num(s.guests.filter(g => g.status === "running").length), "of " + plural(s.guests.length, "container") + " and VMs"));
+  return '<div class="grid g4">' + c.join("") + "</div>";
+}
 function homeHtml() {
-  const groups = [], by = {};
-  D.tiles.forEach(t => { if (!by[t.group]) groups.push(t.group); (by[t.group] = by[t.group] || []).push(t); });
-  let h = groups.map(g => sect(g, '<div class="grid tiles">' + by[g].map(tileHtml).join("") + "</div>")).join("");
-  if (D.cameras.length) h += sect("Cameras", '<div class="grid tiles"><button type="button" class="tile" data-wall>' + icon({ name: "All" }) + '<span class="tx"><b>All cameras</b><span>Watch them together</span></span></button>' +
-    D.cameras.map((c, i) => '<button type="button" class="tile" data-cam="' + i + '">' + icon({ name: c.name }) + '<span class="tx"><b>' + esc(c.name) + "</b><span>Live view</span></span></button>").join("") + "</div>");
+  let h = sections(D.tiles, D.cameras, LOOK).map(g => {
+    if (g === "*server") { const x = stripHtml(); return x ? sect("Server", x) : ""; }
+    return sect(NAMED[g] || g, g === "*cameras" ? camsHtml() : '<div class="grid tiles">' + D.tiles.filter(t => t.group === g).map(tileHtml).join("") + "</div>");
+  }).join("");
   if (!D.tiles.length) h += '<div class="card empty"><b>No apps here yet</b><p>' + (D.admin ? 'Let the dashboard find them, or add your own.</p><a class="btn main" href="#settings/tiles">Add apps</a>' : "Sign in to add some.</p>") + "</div>";
+  else if (D.admin) h += '<div class="foot"><a class="btn quiet" href="#settings/tiles">+ Add or move apps</a><a class="btn quiet" href="#settings/look">Layout and colors</a></div>';
   return h;
 }
 function statusHtml() {
@@ -155,8 +199,8 @@ function backupsHtml() {
 }
 
 // ---- 24-hour graphs ----
-const BLUE = "#338ced", ORANGE = "#e76624";
 function charts() {
+  const BLUE = "var(--accent)", ORANGE = "var(--accent2)"; // the two graph colors follow the look
   const has = k => (H.rows || []).some(r => r[k] != null), c = [{ id: "cpu", title: "CPU", unit: "%", s: [["cpu", "CPU", BLUE]], lo: 0, hi: 100 }, { id: "mem", title: "Memory", unit: "%", s: [["mem", "Memory", BLUE]], lo: 0, hi: 100 }];
   c.push(has("down") ? { id: "net", title: "Internet", unit: " Mbps", s: [["down", "Download", BLUE], ["up", "Upload", ORANGE]], lo: 0 } : { id: "net", title: "Network", unit: " Mbps", s: [["in", "In", BLUE], ["out", "Out", ORANGE]], lo: 0 });
   if (has("temp")) c.push({ id: "temp", title: "CPU temperature", unit: "\u00B0C", s: [["temp", "Temperature", BLUE]], lo: 20, hi: 100, ref: [D.limits.temp, "Too hot"] });
@@ -184,8 +228,8 @@ function drawChart(box, c) {
     pts.forEach(r => { if (r[s[0]] == null) return; if (last == null || r.t - last > 2000) runs.push([]); runs[runs.length - 1].push(r); last = r.t; });
     runs.forEach(r => {
       const p = r.map((q, i) => (i ? "L" : "M") + x(q.t).toFixed(1) + " " + y(q[s[0]]).toFixed(1)).join("");
-      if (c.s.length === 1) g += '<path d="' + p + "L" + x(r[r.length - 1].t).toFixed(1) + " " + y(lo) + "L" + x(r[0].t).toFixed(1) + " " + y(lo) + 'Z" fill="' + s[2] + '" opacity=".1"/>';
-      g += '<path d="' + p + '" fill="none" stroke="' + s[2] + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+      if (c.s.length === 1) g += '<path d="' + p + "L" + x(r[r.length - 1].t).toFixed(1) + " " + y(lo) + "L" + x(r[0].t).toFixed(1) + " " + y(lo) + 'Z" style="fill:' + s[2] + '" opacity=".1"/>';
+      g += '<path d="' + p + '" fill="none" style="stroke:' + s[2] + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
     });
   });
   box.innerHTML = '<svg width="' + W + '" height="' + h + '" role="img" aria-label="' + esc(c.title) + ' over the last 24 hours">' + g + '<line class="cross" y1="' + T + '" y2="' + (h - B) + '" visibility="hidden"/></svg><div class="tip" hidden></div>';
@@ -229,7 +273,7 @@ function draw() {
   const t = tab() === "settings" && !D.admin ? "home" : tab();
   document.title = (D.problems.length ? "(" + D.problems.length + ") " : "") + D.title;
   $("header h1").textContent = D.title;
-  const nav = TABS.filter(x => x[0] !== "settings" || D.admin).map(x => {
+  const nav = TABS.filter(x => (x[0] !== "settings" || D.admin) && !LOOK.hide.includes(x[0])).map(x => {
     const mine = D.problems.filter(p => p.tab === x[0] && x[0] !== "home");
     return '<a href="#' + (x[0] === "home" ? "" : x[0]) + '"' + (x[0] === t ? ' aria-current="page"' : "") + ">" + x[1] + (mine.length ? '<em class="' + (mine.some(p => p.level === "bad") ? "bad" : "") + '" title="' + plural(mine.length, "problem") + '">' + mine.length + "</em>" : "") + "</a>";
   }).join("");
@@ -237,7 +281,7 @@ function draw() {
   const who = D.demo ? "Demo" : D.admin ? '<button type="button" class="btn quiet" id="out">Sign out</button>' : '<button type="button" class="btn quiet" id="in">Sign in</button>';
   if ($("#who").dataset.h !== who) { $("#who").innerHTML = who; $("#who").dataset.h = who; }
   tick();
-  const key = t + "|" + misses + "|" + location.hash + "|" + JSON.stringify([{ ...D.snap, t: !!D.snap.t }, D.problems, D.tiles, D.cameras, D.guests, D.limits, D.notes, Math.floor(D.now / 60)]);
+  const key = t + "|" + misses + "|" + location.hash + "|" + JSON.stringify([{ ...D.snap, t: !!D.snap.t }, D.problems, D.tiles, D.cameras, D.guests, D.limits, D.notes, D.look, Math.floor(D.now / 60)]);
   if (t === "settings") { if (!drawn.startsWith("settings")) { drawn = "settings"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Settings.open($("#main")); } return; }
   if (key !== drawn) {
     drawn = key;
@@ -249,7 +293,7 @@ function draw() {
 function tick() { const c = $("#clock"); if (c) c.textContent = new Date().toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }); }
 async function load() {
   try { D = await api("/api/data"); misses = 0; } catch (e) { misses++; }
-  if (D) draw();
+  if (D) { if (!Settings.trying) look(D.look); draw(); }
 }
 function signIn() {
   $("#app").innerHTML = '<form class="gate card" id="login"><h1>Sign in</h1><label>Password<input type="password" name="p" autocomplete="current-password" required autofocus></label><p class="err" role="alert"></p><button class="btn main">Sign in</button></form>';
@@ -259,6 +303,7 @@ function signIn() {
 async function start() {
   clearInterval(timer);
   let s; try { s = await api("/api/state"); } catch (e) { $("#app").innerHTML = '<p class="wait">' + esc(e.message) + "</p>"; setTimeout(start, 5000); return; }
+  look(s.look);
   if (!s.setup) return Setup.begin();
   if (!s.view) return signIn();
   await load(); timer = setInterval(load, 10000);

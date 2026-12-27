@@ -28,12 +28,15 @@ document.addEventListener("click", async e => {
 // ---- find apps ----
 const Finder = {
   html(r) {
-    if (!r.found.length) return '<p class="sub">No new apps found. You can add them by hand in Settings.</p>' + Finder.blind(r);
-    return '<p class="sub">Tick the ones you want on your dashboard. You can change them later.</p><div class="found">' + r.found.map((f, i) => '<label class="tick"><input type="checkbox" value="' + i + '"' + (f.sure ? " checked" : "") + ">" + icon(f) + "<span><b>" + esc(f.name) + "</b><small>" + esc(f.url) + " \u00B7 in " + esc(f.from) + "</small></span></label>").join("") + "</div>" + Finder.blind(r);
+    return (r.found.length ? '<p class="sub">Tick the ones you want on your dashboard. You can change them later.</p><div class="found">' + r.found.map((f, i) => '<label class="tick"><input type="checkbox" value="' + i + '"' + (f.sure ? " checked" : "") + ">" + icon(f) + "<span><b>" + esc(f.name) + "</b><small>" + esc(f.url) + " \u00B7 " + (f.guest ? "in " : "") + esc(f.from) + "</small></span></label>").join("") + "</div>"
+      : '<p class="sub">No new apps with a page found.</p>') + Finder.need(r.blind);
   },
-  blind: r => r.blind.length ? '<details><summary>Nothing found in ' + plural(r.blind.length, "other") + "</summary><p class=\"sub\">" + r.blind.map(b => esc(b.name) + " (" + esc(b.why) + ")").join(", ") + '. If one of these has a web page, use <b>Add an app by hand</b> and link it to the container. VMs need the QEMU guest agent for their address to show up.</p></details>' : "",
-  picked: (box, r) => $$(".found input:checked", box).map(i => r.found[+i.value]).map(f => ({ name: f.name, url: f.url, icon: f.icon, desc: f.desc, group: f.group, check: "auto", guest: f.guest })),
-  sort: l => { const o = ["Media", "Downloads", "Files", "Home", "Network", "Cameras", "Tools", "Apps", "Other"]; return l.slice().sort((a, b) => (o.indexOf(a.group) + 1 || 50) - (o.indexOf(b.group) + 1 || 50)); }
+  // No page found in these. They still work as tiles: up or down comes from the container itself
+  need: l => l.length ? "<h3>Couldn't find a page for " + (l.length === 1 ? "this one" : "these " + l.length) + '</h3><p class="sub">Tick any you want anyway. If it has a page, type its address, otherwise leave that empty.</p><div class="need">' + l.map((b, i) => '<div class="row"><input type="checkbox" id="nd' + i + '" value="' + i + '"' + (b.known ? " checked" : "") + ">" + icon(b) + '<span><label for="nd' + i + '"><b>' + esc(b.name) + "</b><small>in " + esc(b.from) + " \u00B7 " + esc(b.why) + '</small></label><input type="text" data-at="' + i + '" placeholder="http://192.168.1.20" spellcheck="false" autocomplete="off" aria-label="Address of ' + esc(b.name) + ', if it has a page"></span></div>').join("") + "</div>" : "",
+  wire: box => $$("[data-at]", box).forEach(i => { i.oninput = () => { if (i.value.trim()) $("#nd" + i.dataset.at, box).checked = true; }; }),
+  picked: (box, r) => $$(".found input:checked", box).map(i => r.found[+i.value]).concat($$(".need input[type=checkbox]:checked", box).map(i => ({ ...r.blind[+i.value], guest: r.blind[+i.value].id, url: $('[data-at="' + i.value + '"]', box).value.trim() })))
+    .map(f => ({ name: f.name, url: f.url, icon: f.icon, desc: f.desc, group: f.group, check: "auto", guest: f.guest })),
+  sort: l => { const o = ["Media", "Downloads", "Files", "Home", "Network", "Cameras", "Computers", "Games", "Tools", "Apps", "Other"]; return l.slice().sort((a, b) => (o.indexOf(a.group) + 1 || 50) - (o.indexOf(b.group) + 1 || 50)); }
 };
 
 // ---- first visit ----
@@ -52,25 +55,25 @@ const Setup = {
     const warn = info.extra.length ? '<div class="box w"><b>! This key can do more than look</b><p>It works, but a read-only key is safer. The commands on the last page make one.</p></div>' : "";
     let f = Setup.frame(3, "Finding your apps", warn + '<p class="sub busy">Looking through your containers and VMs. This can take a minute.</p>'), r;
     try { r = await api("/api/discover", {}); } catch (e) { r = { found: [], blind: [], err: e.message }; }
-    f = Setup.frame(3, r.found.length ? "Here's what we found" : "All set", warn + (r.err ? '<p class="err">' + esc(r.err) + "</p>" : Finder.html(r)) + '<p class="err" role="alert"></p><button class="btn main">Open my dashboard</button>');
+    f = Setup.frame(3, r.found.length ? "Here's what we found" : "All set", warn + (r.err ? '<p class="err">' + esc(r.err) + "</p>" : Finder.html(r)) + '<p class="err" role="alert"></p><button class="btn main">Open my dashboard</button>'); Finder.wire(f);
     f.onsubmit = e => { e.preventDefault(); busy($("button.main", f), "Saving", async () => { await api("/api/settings", { tiles: Finder.sort(Finder.picked(f, r)) }); location.hash = ""; await start(); }); };
   }
 };
 
 // ---- Settings tab ----
 const Settings = {
-  s: null, root: null,
+  s: null, root: null, trying: false,
   async open(root) {
     Settings.root = root; root.innerHTML = '<p class="wait">Loading</p>';
     try { Settings.s = await api("/api/settings"); } catch (e) { root.innerHTML = '<p class="wait">' + esc(e.message) + "</p>"; return; }
     if (tab() !== "settings") return;
-    const parts = [["proxmox", "Proxmox"], ["tiles", "Apps"], ["guests", "Containers and VMs"], ["cameras", "Cameras"], ["alerts", "Phone alerts"], ["limits", "Warnings"], ["extras", "Internet speed and temperature"], ["general", "Name and password"]];
+    const parts = [["proxmox", "Proxmox"], ["tiles", "Apps"], ["look", "Layout and colors"], ["guests", "Containers and VMs"], ["cameras", "Cameras"], ["alerts", "Phone alerts"], ["limits", "Warnings"], ["extras", "Internet speed and temperature"], ["general", "Name and password"]];
     root.innerHTML = '<div class="split"><div class="side">' + parts.map(p => '<a href="#settings/' + p[0] + '">' + p[1] + "</a>").join("") + '</div><div class="body">' + parts.map(p => '<section class="sect" id="s-' + p[0] + '"><h2>' + p[1] + '</h2><div class="card part"></div></section>').join("") + "</div></div>";
     parts.forEach(p => Settings[p[0]]($("#s-" + p[0] + " .part")));
     Settings.jump();
   },
   jump() { const s = $("#s-" + (location.hash.split("/")[1] || "none")); if (s) s.scrollIntoView(); },
-  async save(part, words) { Settings.s = await api("/api/settings", part); toast(words || "Saved"); load(); },
+  async save(part, words) { Settings.s = await api("/api/settings", part); toast(words || "Saved"); await load(); },
   redraw(k) { Settings[k]($("#s-" + k + " .part")); },
 
   proxmox(el) {
@@ -85,42 +88,116 @@ const Settings = {
   },
 
   tiles(el) {
-    const t = Settings.s.tiles, groups = [...new Set(t.map(x => x.group))], name = id => { const g = D.snap.guests.find(x => x.id === id); return g ? g.name : ""; };
-    const free = D.snap.guests.filter(g => !t.some(x => x.guest === g.id));
+    const t = Settings.s.tiles, l = Settings.s.look, names = sections(t, Settings.s.cameras, l), name = id => { const g = D.snap.guests.find(x => x.id === id); return g ? g.name : ""; };
+    const free = D.snap.guests.filter(g => !t.some(x => x.guest === g.id)), dots = '<svg width="12" height="18" aria-hidden="true">' + [3, 9, 15].map(y => '<circle cx="3" cy="' + y + '" r="1.6"/><circle cx="9" cy="' + y + '" r="1.6"/>').join("") + "</svg>";
     el.innerHTML = '<div class="acts"><button type="button" class="btn main find">Find my apps</button> <button type="button" class="btn add">Add an app by hand</button></div><p class="err" role="alert"></p><div class="res"></div>' +
-      (t.length ? groups.map(g => '<h3>' + esc(g) + '</h3><div class="list">' + t.map((x, i) => x.group !== g ? "" : '<div class="row">' + icon(x) + "<span><b>" + esc(x.name) + "</b><small>" + esc([x.url, name(x.guest) && "in " + name(x.guest)].filter(Boolean).join(" \u00B7 ")) + '</small></span><span class="rb"><button type="button" class="sq" data-up="' + i + '" aria-label="Move ' + esc(x.name) + ' up" title="Move up">\u2191</button><button type="button" class="btn" data-edit="' + i + '">Edit</button></span></div>').join("") + "</div>").join("") : '<p class="sub">No apps yet.</p>') +
-      (free.length && D.connected ? '<details><summary>Containers and VMs without an app (' + free.length + ')</summary><div class="list">' + free.map(g => '<div class="row">' + icon({ name: g.name }) + "<span><b>" + esc(g.name) + "</b><small>" + (g.type === "lxc" ? "Container " : "VM ") + g.id + '</small></span><button type="button" class="btn" data-link="' + g.id + '">Add</button></div>').join("") + "</div></details>" : "");
-    $(".add", el).onclick = () => Settings.edit({ name: "", url: "", icon: "", desc: "", group: groups[0] || "Apps", check: "auto", guest: "" }, -1);
+      (free.length && D.connected ? '<h3>Not on your dashboard yet</h3><div class="list">' + free.map(g => { const h = Settings.s.hints[g.id] || { name: g.name, icon: "" }; return '<div class="row">' + icon(h) + "<span><b>" + esc(h.name) + "</b><small>" + (g.type === "lxc" ? "Container " : "VM ") + g.id + ", " + esc(g.name) + '</small></span><button type="button" class="btn" data-link="' + g.id + '">Add</button></div>'; }).join("") + "</div>" : "") +
+      (t.length ? '<h3>On your dashboard</h3><p class="sub">Drag the dots to move an app, also into another section. Click a section\'s name to rename it.</p>' : '<p class="sub">No apps yet.</p>') +
+      names.map((g, i) => { const own = !NAMED[g]; return '<div class="sec" data-sec="' + esc(g) + '"><div class="sech">' + (own ? '<input value="' + esc(g) + '" maxlength="40" aria-label="Section name">' : "<b>" + NAMED[g] + "<small>" + (g === "*cameras" ? plural(Settings.s.cameras.length, "camera") : "turn off in Layout and colors") + "</small></b>") +
+        '<button type="button" class="sq" data-mv="-1" aria-label="Move ' + esc(NAMED[g] || g) + ' up" title="Move section up"' + (i ? "" : " disabled") + '>\u2191</button><button type="button" class="sq" data-mv="1" aria-label="Move ' + esc(NAMED[g] || g) + ' down" title="Move section down"' + (i < names.length - 1 ? "" : " disabled") + ">\u2193</button></div>" +
+        (own ? '<div class="list">' + t.map((x, j) => x.group !== g ? "" : '<div class="row" data-i="' + j + '"><button type="button" class="grab" title="Drag to move" aria-label="Move ' + esc(x.name) + '. Drag, or press the up and down arrow keys">' + dots + "</button>" + icon(x) + "<span><b>" + esc(x.name) + "</b><small>" + esc([x.url, name(x.guest) && "in " + name(x.guest)].filter(Boolean).join(" \u00B7 ")) + '</small></span><button type="button" class="btn" data-edit="' + j + '">Edit</button></div>').join("") + "</div>" : "") + "</div>"; }).join("");
+    $(".add", el).onclick = () => Settings.edit({ name: "", url: "", icon: "", desc: "", group: "", check: "auto", guest: "" }, -1);
     $(".find", el).onclick = e => busy(e.target, "Looking. This can take a minute", async () => {
-      const r = await api("/api/discover", {}), box = $(".res", el); box.innerHTML = '<div class="inset">' + Finder.html(r) + (r.found.length ? '<button type="button" class="btn main put">Add these</button>' : "") + "</div>";
-      const b = $(".put", box); if (b) b.onclick = () => busy(b, "Adding", async () => { const p = Finder.picked(box, r); await Settings.save({ tiles: Settings.s.tiles.concat(Finder.sort(p)) }, plural(p.length, "app") + " added"); Settings.redraw("tiles"); });
+      const r = await api("/api/discover", {}), box = $(".res", el); box.innerHTML = '<div class="inset">' + Finder.html(r) + (r.found.length + r.blind.length ? '<button type="button" class="btn main put">Add these</button>' : "") + "</div>"; Finder.wire(box);
+      const b = $(".put", box); if (b) b.onclick = () => busy(b, "Adding", async () => { const p = Finder.picked(box, r); if (!p.length) throw new Error("Tick at least one first"); await Settings.save({ tiles: Settings.s.tiles.concat(Finder.sort(p)) }, plural(p.length, "app") + " added"); Settings.redraw("tiles"); });
     });
     $$("[data-edit]", el).forEach(b => { b.onclick = () => Settings.edit(t[+b.dataset.edit], +b.dataset.edit); });
-    $$("[data-link]", el).forEach(b => { b.onclick = () => { const g = D.snap.guests.find(x => x.id === b.dataset.link); Settings.edit({ name: g.name, url: "", icon: "", desc: "", group: groups[0] || "Apps", check: "auto", guest: g.id }, -1); }; });
-    $$("[data-up]", el).forEach(b => { b.onclick = () => busy(b, "\u2191", async () => {
-      const i = +b.dataset.up, l = t.slice(); let j = i - 1; while (j >= 0 && l[j].group !== l[i].group) j--;
-      if (j >= 0) { const [x] = l.splice(i, 1); l.splice(j, 0, x); } else { // first in its group: move the whole group up
-        const gi = groups.indexOf(l[i].group); if (gi < 1) return; const o = groups.slice(); o.splice(gi - 1, 0, o.splice(gi, 1)[0]); l.sort((a, c) => o.indexOf(a.group) - o.indexOf(c.group)); }
-      await Settings.save({ tiles: l }); Settings.redraw("tiles"); }); });
+    $$("[data-link]", el).forEach(b => { b.onclick = () => { const g = D.snap.guests.find(x => x.id === b.dataset.link); Settings.edit({ url: "", check: "auto", ...(Settings.s.hints[g.id] || { name: g.name, icon: "", desc: "", group: "" }), guest: g.id }, -1); }; });
+    const fail = e => { toast(e.message, true); Settings.redraw("tiles"); };
+    $$("[data-mv]", el).forEach(b => { b.onclick = async () => {
+      const g = b.closest(".sec").dataset.sec, o = names.slice(), i = o.indexOf(g), d = +b.dataset.mv; o.splice(i, 1); o.splice(i + d, 0, g);
+      try { await Settings.save({ look: { ...l, order: o } }, "Moved"); } catch (e) { return fail(e); }
+      Settings.redraw("tiles"); const n = $$(".sec", el).find(x => x.dataset.sec === g); ($('[data-mv="' + d + '"]:not(:disabled)', n) || $("[data-mv]:not(:disabled)", n)).focus();
+    }; });
+    $$(".sech input", el).forEach(i => { i.onkeydown = e => { if (e.key === "Enter") i.blur(); }; i.onchange = async () => {
+      const was = i.closest(".sec").dataset.sec, now = i.value.trim().replace(/^[*\s]+/, ""); if (!now || now === was) { i.value = was; return; }
+      try { await Settings.save({ tiles: t.map(x => x.group === was ? { ...x, group: now } : x), look: { ...l, order: names.map(x => x === was ? now : x) } }, "Renamed"); } catch (e) { return fail(e); }
+      Settings.redraw("tiles");
+    }; });
+    // Moving apps: the row follows the finger or mouse, and is saved when it's let go
+    const store = async focus => {
+      const n = $$(".sec .row", el).map(r => ({ ...t[+r.dataset.i], group: r.closest(".sec").dataset.sec })), same = n.every((x, i) => x.id === t[i].id && x.group === t[i].group);
+      const at = focus ? n.findIndex(x => x.id === focus) : -1;
+      if (!same || $$(".sec .row", el).some((r, i) => +r.dataset.i !== i)) try { await Settings.save({ tiles: n, look: { ...l, order: names } }, "Moved"); } catch (e) { return fail(e); }
+      Settings.redraw("tiles"); if (at >= 0) { const r = $('.sec .row[data-i="' + at + '"] .grab', el); if (r) r.focus(); }
+    };
+    $$(".grab", el).forEach(h => {
+      const row = h.closest(".row"), lists = $$(".sec .list", el);
+      h.onpointerdown = e => {
+        if (e.button) return; e.preventDefault(); let y = e.clientY, grip = y - row.getBoundingClientRect().top, frame = 0, live = true; row.classList.add("moving");
+        const step = () => {
+          if (!live) return;
+          const edge = y < 70 ? -12 : y > innerHeight - 70 ? 12 : 0; if (edge) scrollBy(0, edge);
+          const box = lists.map(x => ({ x, r: x.getBoundingClientRect() })).sort((a, b) => Math.max(a.r.top - y, y - a.r.bottom, 0) - Math.max(b.r.top - y, y - b.r.bottom, 0))[0].x;
+          const next = [...box.children].find(c => { if (c === row) return false; const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+          if (row.parentElement !== box || (next !== row.nextElementSibling && next !== row)) box.insertBefore(row, next);
+          row.style.transform = ""; row.style.transform = "translateY(" + (y - grip - row.getBoundingClientRect().top) + "px)";
+          frame = requestAnimationFrame(step);
+        };
+        const move = m => { if (m.pointerId === e.pointerId) y = m.clientY; }; frame = requestAnimationFrame(step);
+        const end = keep => { if (!live) return; live = false; cancelAnimationFrame(frame); removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", drop); row.classList.remove("moving"); row.style.transform = ""; if (keep) store(); else Settings.redraw("tiles"); };
+        const up = () => end(true), drop = () => end(false); // on the window, because the row itself moves around the page
+        addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", drop);
+      };
+      h.onkeydown = e => {
+        const up = e.key === "ArrowUp"; if (!up && e.key !== "ArrowDown") return; e.preventDefault();
+        const li = row.parentElement, k = lists.indexOf(li), sib = up ? row.previousElementSibling : row.nextElementSibling;
+        if (sib) li.insertBefore(row, up ? sib : sib.nextElementSibling); else if (lists[k + (up ? -1 : 1)]) { const to = lists[k + (up ? -1 : 1)]; to.insertBefore(row, up ? null : to.firstElementChild); } else return;
+        store(t[+row.dataset.i].id);
+      };
+    });
   },
   edit(x, i) {
-    const m = document.createElement("div"); m.className = "modal"; m.setAttribute("role", "dialog"); m.setAttribute("aria-label", i < 0 ? "Add an app" : "Edit app");
-    const groups = [...new Set(Settings.s.tiles.map(t => t.group).concat(["Media", "Files", "Network", "Tools"]))], custom = !["", "auto", "off"].includes(x.check);
-    m.innerHTML = '<form class="gate card wide"><h1>' + (i < 0 ? "Add an app" : "Edit " + esc(x.name)) + "</h1>" + field("Name", "name", x.name, 'maxlength="60" required') + field("Web address", "url", x.url, 'placeholder="http://192.168.1.20:8096" spellcheck="false"', "What you'd type in your browser to open it. Leave empty if it has no page") +
+    const m = document.createElement("div"); m.className = "modal"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-label", i < 0 ? "Add an app" : "Edit app");
+    const groups = [...new Set(Settings.s.tiles.map(t => t.group).concat(["Media", "Files", "Network", "Tools"]))], custom = !["", "auto", "off"].includes(x.check), back = document.activeElement;
+    m.innerHTML = '<form class="gate card wide"><h1>' + (i < 0 ? "Add " + esc(x.name || "an app") : "Edit " + esc(x.name)) + '</h1><label for="eu">Web address</label><div class="ask"><input id="eu" name="url" value="' + esc(x.url) + '" placeholder="http://192.168.1.20:8096" spellcheck="false" autocomplete="off"><button type="button" class="btn try">Check it</button></div><p class="said" role="status"></p><small class="sub">What you\'d type in your browser to open it. Leave it empty if it has no page</small>' + field("Name", "name", x.name, 'maxlength="60" required') +
       '<label>Runs in<select name="guest"><option value="">Something else, or not sure</option>' + D.snap.guests.map(g => '<option value="' + g.id + '"' + (g.id === x.guest ? " selected" : "") + ">" + esc(g.name) + " (" + g.id + ")</option>").join("") + "</select><small>Linking it shows the container's CPU and memory on the tile</small></label>" +
-      field("Section", "group", x.group, 'list="gl" maxlength="40"') + '<datalist id="gl">' + groups.map(g => '<option value="' + esc(g) + '">').join("") + "</datalist>" + field("Description", "desc", x.desc, 'maxlength="80"') +
-      field("Icon", "icon", x.icon, 'placeholder="plex" spellcheck="false"', 'A name from <a href="https://dashboardicons.com" target="_blank" rel="noopener noreferrer">dashboardicons.com</a>, or a picture\'s web address. Empty shows the first letter') +
-      '<label>Check if it\'s up<select name="check"><option value="auto">Yes, by opening its address</option><option value="custom"' + (custom ? " selected" : "") + '>Yes, by another address</option><option value="off"' + (x.check === "off" ? " selected" : "") + ">No</option></select></label><div class=\"cu\"" + (custom ? "" : " hidden") + ">" + field("Address to check", "curl", custom ? x.check : "", 'placeholder="tcp://192.168.1.20:22" spellcheck="false"', "http://, https://, or tcp:// with a port") +
+      field("Section", "group", x.group || groups[0], 'list="gl" maxlength="40"', "Pick one, or type a new name") + '<datalist id="gl">' + groups.map(g => '<option value="' + esc(g) + '">').join("") + "</datalist>" + field("Description", "desc", x.desc, 'maxlength="80"') +
+      '<label for="ei">Icon</label><div class="iconrow"><span class="pv"></span><input id="ei" name="icon" value="' + esc(x.icon) + '" placeholder="plex" spellcheck="false" autocomplete="off"></div><details class="pick2"><summary>Pick from common apps</summary><div class="icons"></div></details><small class="sub">Or a name from <a href="https://dashboardicons.com" target="_blank" rel="noopener noreferrer">dashboardicons.com</a>, or a picture\'s web address. Empty shows the first letter</small>' +
+      '<label>Check if it\'s up<select name="check"><option value="auto">Yes, by opening its address</option><option value="custom"' + (custom ? " selected" : "") + '>Yes, by another address</option><option value="off"' + (x.check === "off" && x.url ? " selected" : "") + ">No</option></select></label><div class=\"cu\"" + (custom ? "" : " hidden") + ">" + field("Address to check", "curl", custom ? x.check : "", 'placeholder="tcp://192.168.1.20:22" spellcheck="false"', "http://, https://, or tcp:// with a port") +
       '</div><p class="err" role="alert"></p><div class="acts"><button class="btn main">Save</button> <button type="button" class="btn quiet no">Cancel</button>' + (i < 0 ? "" : ' <button type="button" class="btn quiet del">Remove</button>') + "</div></form>";
-    const f = $("form", m), close = () => { m.remove(); document.removeEventListener("keydown", k); }, k = e => { if (e.key === "Escape") close(); };
+    const f = $("form", m), close = () => { m.remove(); document.removeEventListener("keydown", k); if (back && back.isConnected) back.focus(); }, k = e => { if (e.key === "Escape") close(); };
     document.addEventListener("keydown", k); f.check.onchange = () => { $(".cu", f).hidden = f.check.value !== "custom"; }; $(".no", f).onclick = close;
+    // Fill in what we can work out, but never overwrite something typed by hand
+    const typed = new Set(i < 0 ? [] : ["name", "icon", "desc", "group"]), preview = () => { $(".pv", f).innerHTML = icon({ name: f.name.value || "?", icon: f.icon.value.trim() }); $$(".icons button", f).forEach(b => b.setAttribute("aria-pressed", b.title === f.icon.dataset.n || b.dataset.n === f.icon.value.trim())); };
+    const fill = a => { ["name", "icon", "desc", "group"].forEach(n => { if (a[n] && !typed.has(n)) f.elements[n].value = a[n]; }); preview(); };
+    ["name", "icon", "desc", "group"].forEach(n => f.elements[n].addEventListener("input", () => { if (f.elements[n].value.trim()) typed.add(n); else typed.delete(n); preview(); }));
+    f.elements.name.addEventListener("input", () => { const v = f.elements.name.value.trim().toLowerCase(), a = v.length > 2 && Settings.s.apps.find(a => a.name.toLowerCase() === v || a.icon === v.replace(/\s+/g, "-")); if (a) fill({ ...a, name: "" }); });
+    f.guest.onchange = () => { const h = Settings.s.hints[f.guest.value]; if (h) fill(h); };
+    $(".pick2", f).ontoggle = e => { const b = $(".icons", f); if (e.target.open && !b.childElementCount) { b.innerHTML = Settings.s.apps.map(a => '<button type="button" data-n="' + a.icon + '" title="' + esc(a.name) + '" aria-label="' + esc(a.name) + '">' + icon(a) + "</button>").join(""); preview(); } };
+    $(".icons", f).onclick = e => { const b = e.target.closest("button"); if (b) { f.icon.value = b.dataset.n; typed.add("icon"); preview(); } };
+    $(".try", f).onclick = e => busy(e.target, "Checking", async () => {
+      const say = $(".said", f); say.textContent = ""; const r = await api("/api/look", { url: f.url.value });
+      f.url.value = r.url; if (r.app) fill(r.app);
+      say.innerHTML = r.up ? chip("good", "It answers") + (r.app ? " Looks like " + esc(r.app.name) : "") : chip("warn", "No answer") + " Check the address and port. You can still save it";
+    });
     const put = (l, w) => busy($("button.main", f), "Saving", async () => { await Settings.save({ tiles: l }, w); close(); Settings.redraw("tiles"); });
     f.onsubmit = e => {
-      e.preventDefault(); const l = Settings.s.tiles.slice(), n = { id: x.id, name: f.name.value, url: f.url.value, icon: f.icon.value.trim(), desc: f.desc.value, group: f.group.value, guest: f.guest.value, check: f.check.value === "custom" ? f.curl.value.trim() || "auto" : f.check.value };
-      if (i < 0) l.push(n); else l[i] = n; put(l);
+      e.preventDefault(); const l = Settings.s.tiles.slice(), n = { id: x.id, name: f.elements.name.value, url: f.url.value, icon: f.icon.value.trim(), desc: f.desc.value, group: f.group.value, guest: f.guest.value, check: f.check.value === "custom" ? f.curl.value.trim() || "auto" : f.check.value };
+      if (i < 0) l.push(n); else l[i] = n; put(l, i < 0 ? n.name + " added" : "Saved");
     };
     if (i >= 0) $(".del", f).onclick = () => put(Settings.s.tiles.filter((_, j) => j !== i), "Removed");
-    document.body.appendChild(m); $("input", f).focus();
+    document.body.appendChild(m); preview(); (x.name ? $(x.url ? "[name=name]" : "#eu", f) : $("#eu", f)).focus();
+  },
+
+  look(el) {
+    const themes = [["Slate", "#1e293b", "#338ced"], ["Black", "#0b0d10", "#3b9cff"], ["Graphite", "#26282c", "#2fa8a0"], ["Midnight", "#101a36", "#7c8cff"], ["Forest", "#14251d", "#2fb59a"], ["Plum", "#281d36", "#c084fc"], ["Coffee", "#2a211b", "#d98a5b"], ["Light", "#e9eef5", "#1f6fd0"], ["Sand", "#efe7da", "#22727a"]];
+    const l = Settings.s.look, seg = (label, n, o) => "<fieldset><legend>" + label + '</legend><div class="seg">' + o.map(x => '<label><input type="radio" name="' + n + '" value="' + x[0] + '"' + (l[n] === x[0] ? " checked" : "") + "><span>" + x[1] + "</span></label>").join("") + "</div></fieldset>";
+    el.innerHTML = '<form><p class="sub">Changes show right away and save by themselves.</p><h3>Colors</h3><div class="themes">' + themes.map((t, i) => '<button type="button" class="theme" data-t="' + i + '" aria-pressed="' + (t[1] === l.bg && t[2] === l.accent) + '"><i style="background:' + t[1] + '"><u style="background:' + palette({ bg: t[1], accent: t[2] }).accent + '"></u><u style="background:' + palette({ bg: t[1], accent: t[2] }).vars["--dim"] + '"></u></i><span>' + t[0] + "</span></button>").join("") + '</div><div class="own"><label><input type="color" name="bg" value="' + l.bg + '">Background</label><label><input type="color" name="accent" value="' + l.accent + '">Highlights</label></div><p class="sub">Pick any two colors. Text adjusts so it stays readable. Red, yellow and green also mean warnings here, so another highlight color works best.</p>' +
+      seg("Tile size", "size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]]) + seg("Page width", "width", [["normal", "Normal"], ["wide", "Wide"], ["full", "Full screen"]]) +
+      "<fieldset><legend>Show on Home</legend>" + tick_("CPU and memory on each app", "stats", l.stats) + tick_("Descriptions under app names", "desc", l.desc) + tick_("A row of server numbers", "strip", l.strip) + "</fieldset><fieldset><legend>Tabs</legend>" + [["server", "Server"], ["storage", "Storage"], ["backups", "Backups"]].map(t => tick_(t[1], "tab-" + t[0], !l.hide.includes(t[0]))).join("") + '</fieldset><p class="sub">To change the order of apps and sections, go to <a href="#settings/tiles">Apps</a>.</p><p class="err" role="alert"></p><button type="button" class="btn reset">Back to the original look</button></form>';
+    const f = $("form", el), read = () => ({ ...Settings.s.look, bg: f.bg.value, accent: f.accent.value, size: f.size.value, width: f.width.value, stats: f.stats.checked, desc: f.desc.checked, strip: f.strip.checked, hide: ["server", "storage", "backups"].filter(t => !f["tab-" + t].checked) });
+    const save = async (n, again) => { // one at a time, and the newest wins
+      if (n.strip && !Settings.s.look.strip) n.order = ["*server"].concat(sections(Settings.s.tiles, Settings.s.cameras, Settings.s.look));
+      look(n); const me = Settings.trying = {};
+      try { await Settings.save({ look: n }); $(".err", f).textContent = ""; } catch (e) { $(".err", f).textContent = e.message; }
+      if (Settings.trying === me) { Settings.trying = false; look(Settings.s.look); }
+      $$(".theme", f).forEach((b, i) => b.setAttribute("aria-pressed", themes[i][1] === n.bg && themes[i][2] === n.accent)); draw(); if (again) Settings.redraw("look"); Settings.redraw("tiles");
+    };
+    $$("[type=color]", f).forEach(c => { c.oninput = () => { Settings.trying = Settings.trying || {}; look(read()); }; });
+    f.onchange = () => save(read()); f.onsubmit = e => e.preventDefault();
+    $$(".theme", f).forEach(b => { b.onclick = () => { const t = themes[+b.dataset.t]; f.bg.value = t[1]; f.accent.value = t[2]; save(read()); }; });
+    $(".reset", f).onclick = () => save({ ...Settings.s.look, bg: "#1e293b", accent: "#338ced", size: "m", width: "normal", stats: true, desc: true, strip: false, hide: [] }, true);
   },
 
   guests(el) {
