@@ -366,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 if a.config.d["password"]:
                     raise Bad("This dashboard already has a password", 403)
                 a.config.update(password=auth.make_hash(self.new_password(b.get("password"))))
-                return self.reply(200, {"ok": True}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+                return self.reply(200, {"ok": True, "connected": bool(a.config.d["pve"]["secret"])}, extra=self.cookie(a.sessions.new(), auth.KEEP))
             if p == "/api/login":
                 if a.sessions.locked(ip):
                     raise Bad("Too many tries. Wait five minutes and try again", 429)
