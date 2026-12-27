@@ -52,14 +52,18 @@ If you already run Uptime Kuma, Scrutiny or your own ntfy server, they show up a
 
 ![Four different looks](docs/looks.png)
 
-In **Settings, Layout and colors**:
+Open the **Settings** tab at the top, next to Backups. In **Layout and colors**:
 
 - **Colors:** pick a ready-made look, dark or light, or any two colors of your own. The text adjusts so it stays readable.
 - **Layout:** tile size, page width, which tabs show, and what's on the Home page.
 
-In **Settings, Apps**, drag apps where you want them, and rename or move whole sections.
+In **Apps**, drag apps where you want them, and rename or move whole sections.
 
 <img src="docs/settings.png" width="640" alt="The Layout and colors settings">
+
+And this is the top of the **Settings** tab:
+
+<img src="docs/settings-tab.png" width="640" alt="The Settings tab, with the list of apps">
 
 ## My own setup
 

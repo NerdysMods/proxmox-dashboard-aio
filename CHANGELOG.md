@@ -2,6 +2,12 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.2.2 (December 27, 2026)
+
+- The demo now has the Settings tab, so you can look at it before you install. Nothing can be changed there.
+- New pictures that show the Settings tab.
+- Older server pages, like iDRAC on 12th generation Dell servers, no longer show as down.
+
 ## 0.2.1 (December 27, 2026)
 
 - The version now shows at the bottom of every page, with a link to this list.
