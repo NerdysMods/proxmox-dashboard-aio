@@ -1,0 +1,400 @@
+"""The web server: pages, sign-in, settings and live numbers. Plain Python, no extra packages."""
+import hmac, json, os, re, socket, threading, time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+from . import __version__, alerts, auth, cameras, problems, tiles
+from .pve import PveError, Pve, clean_url, read_cert, try_key
+
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+CSP = ("default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'self'; "
+       "base-uri 'none'; form-action 'self'; object-src 'none'")
+CAM_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' blob: data:; connect-src 'self' ws: wss:; frame-ancestors 'self'"
+
+
+class Bad(Exception):
+    def __init__(self, text, status=400):
+        super().__init__(text)
+        self.text, self.status = text, status
+
+
+def text(v, n, what, need=False):
+    v = v.strip() if isinstance(v, str) else ""
+    if need and not v:
+        raise Bad("Please fill in the %s" % what)
+    return v[:n]
+
+
+def web_address(v, what, need=False, schemes=("http", "https")):
+    v = text(v, 500, what, need)
+    if v and "://" not in v and schemes[0] == "http":
+        v = "http://" + v
+    if v:
+        try:
+            u = urlsplit(v)
+            good = u.scheme in schemes and u.hostname and (u.port is None or u.port > 0) and not re.search(r"\s", v)
+        except ValueError:
+            good = False
+        if not good:
+            raise Bad("The %s doesn't look right. It should start with %s://" % (what, " or ".join(schemes)))
+    return v
+
+
+def number(v, low, high, what):
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        raise Bad("%s should be a number" % what)
+    if not low <= v <= high:
+        raise Bad("%s should be between %d and %d" % (what, low, high))
+    return v
+
+
+def rows(v, most, what):
+    if not isinstance(v, list) or len(v) > most or not all(isinstance(x, dict) for x in v):
+        raise Bad("That list of %s doesn't look right" % what)
+    return v
+
+
+def ident(v):
+    return v if isinstance(v, str) and re.fullmatch(r"[a-z0-9]{4,16}", v) else tiles.new_id()
+
+
+def clean_tiles(v):
+    out = []
+    for t in rows(v, 200, "tiles"):
+        icon = text(t.get("icon"), 300, "icon")
+        if icon and not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,60}", icon):
+            icon = web_address(icon, "icon address")
+        chk = text(t.get("check"), 500, "check")
+        if chk not in ("", "auto", "off"):
+            chk = web_address(chk, "check address", schemes=("http", "https", "tcp"))
+            if chk.startswith("tcp:") and not urlsplit(chk).port:
+                raise Bad("A tcp:// check needs a port, like tcp://192.168.1.5:22")
+        url = web_address(t.get("url"), "tile address")
+        out.append({"id": ident(t.get("id")), "name": text(t.get("name"), 60, "tile's name", True), "url": url, "icon": icon, "desc": text(t.get("desc"), 80, "description"),
+                    "group": text(t.get("group"), 40, "group") or "Apps", "check": chk or ("auto" if url else "off"), "guest": text(str(t.get("guest") or ""), 12, "container")})
+    return out
+
+
+def clean_cameras(v, old):
+    out, old = [], {c["id"]: c for c in old}
+    for c in rows(v, 32, "cameras"):
+        cid = c.get("id") if c.get("id") in old else "cam" + tiles.new_id()
+        src = text(c.get("src"), 500, "camera address", True)
+        if cid in old and src == cameras.hide(old[cid]["src"]):
+            src = old[cid]["src"]  # unchanged: the page only ever saw the password as ***
+        out.append({"id": cid, "name": text(c.get("name"), 60, "camera's name", True), "src": web_address(src, "camera address", True, ("rtsp", "rtsps", "rtmp", "http", "https"))})
+    return out
+
+
+def clean_limits(v):
+    if not isinstance(v, dict):
+        raise Bad("Those limits don't look right")
+    per = v.get("storages") if isinstance(v.get("storages"), dict) else {}
+    return {"storage": number(v.get("storage"), 50, 99, "Storage limit"), "backup_days": number(v.get("backup_days"), 1, 365, "Backup days"), "temp": number(v.get("temp"), 40, 110, "Temperature limit"),
+            "storages": {str(k)[:100]: number(x, 50, 99, "Limit for " + str(k)[:40]) for k, x in list(per.items())[:200] if x not in ("", None)}}
+
+
+def clean_guests(v):
+    if not isinstance(v, dict):
+        raise Bad("That list of containers doesn't look right")
+    return {str(k): {"off_ok": bool(o.get("off_ok")), "no_backup_ok": bool(o.get("no_backup_ok"))} for k, o in v.items() if str(k).isdigit() and isinstance(o, dict) and (o.get("off_ok") or o.get("no_backup_ok"))}
+
+
+class App:
+    demo = False
+
+    def __init__(self, config, collector, checker, cams, sessions):
+        self.config, self.collector, self.checker, self.cams, self.sessions = config, collector, checker, cams, sessions
+        self.alerts = alerts.Alerts(config, lambda: (self.problems(), bool(collector.snap["error"]) or not collector.snap["t"]))
+        self.finding = threading.Lock()
+        self.files = {}
+        for f in os.listdir(STATIC):
+            with open(os.path.join(STATIC, f), "rb") as h:
+                self.files[f] = (h.read(), TYPES.get(os.path.splitext(f)[1], "application/octet-stream"))
+
+    def problems(self):
+        cfg = self.config.get()
+        return problems.find(self.collector.snap, cfg, self.checker.view(cfg["tiles"]), time.time(), set(self.collector.sensors))
+
+    def data(self, admin):
+        cfg, s = self.config.get(), self.collector.snap
+        notes = [n for n in (self.alerts.error if cfg["alerts"]["url"] else "", self.cams.error if cfg["cameras"] else "") if n] if admin else []
+        return {"now": time.time(), "version": __version__, "title": cfg["title"], "admin": admin, "demo": self.demo, "connected": bool(cfg["pve"]["secret"]), "snap": s,
+                "problems": self.problems(), "tiles": self.checker.view(cfg["tiles"]), "cameras": [{"id": c["id"], "name": c["name"]} for c in cfg["cameras"]],
+                "guests": cfg["guests"], "limits": cfg["limits"], "alerts": bool(cfg["alerts"]["url"]), "notes": notes}
+
+    def settings(self):
+        c = self.config.get()
+        return {"title": c["title"], "open_view": c["open_view"], "pve": {"url": c["pve"]["url"], "token": c["pve"]["token"], "set": bool(c["pve"]["secret"]), "pinned": bool(c["pve"]["fingerprint"])},
+                "tiles": c["tiles"], "cameras": [{**x, "src": cameras.hide(x["src"])} for x in c["cameras"]], "guests": c["guests"], "limits": c["limits"], "wan": c["wan"],
+                "alerts": {"url": c["alerts"]["url"], "token_set": bool(c["alerts"]["token"])}, "sensor_key": c["sensor_key"]}
+
+    def save(self, body):
+        c, new = self.config.get(), {}
+        for k, v in body.items():
+            if k == "title":
+                new[k] = text(v, 40, "name") or "Homelab"
+            elif k == "open_view":
+                new[k] = v is True
+            elif k == "tiles":
+                new[k] = clean_tiles(v)
+            elif k == "cameras":
+                new[k] = clean_cameras(v, c["cameras"])
+            elif k == "guests":
+                new[k] = clean_guests(v)
+            elif k == "limits":
+                new[k] = clean_limits(v)
+            elif k == "wan":
+                v = v if isinstance(v, dict) else {}
+                vm, dev = text(str(v.get("vmid") or ""), 12, "router"), text(v.get("dev"), 12, "network card")
+                if vm and not (vm.isdigit() and re.fullmatch(r"net\d+", dev)):
+                    raise Bad("Pick the router's network card too, like net1")
+                new[k] = {"vmid": vm, "dev": dev if vm else ""}
+            elif k == "alerts":
+                v = v if isinstance(v, dict) else {}
+                url = web_address(v.get("url"), "alert address")
+                if url and not re.fullmatch(r"/([^/]+/)*[A-Za-z0-9_-]{1,64}/?", urlsplit(url).path):
+                    raise Bad("The alert address should end with your topic, like https://ntfy.sh/my-secret-topic")
+                tok = text(v.get("token"), 200, "token")
+                new[k] = {"url": url, "token": "" if not url or v.get("clear_token") else tok or c["alerts"]["token"]}
+            else:
+                raise Bad("Unknown setting: %s" % str(k)[:30])
+        self.config.update(**new)
+        if "tiles" in new:
+            self.checker.wake.set()
+        if "cameras" in new:
+            self.cams.wake.set()
+        if "wan" in new:
+            self.collector.last_net = None
+            self.collector.wake.set()
+
+    def connect(self, b):
+        old = self.config.get()["pve"]
+        url, token = clean_url(text(b.get("url"), 300, "address")), text(b.get("token"), 200, "token name", True)
+        secret = text(b.get("secret"), 200, "token secret") or (old["secret"] if (url, token) == (old["url"], old["token"]) else "")
+        if not secret:
+            raise Bad("Please paste the token's secret too")
+        cert = read_cert(url)
+        info = try_key(url, token, secret, cert["fingerprint"])
+        if "Sys.Audit" in info["missing"] or "VM.Audit" in info["missing"]:
+            raise Bad("The key works, but it isn't allowed to look at your server. Run the setup commands again, including the \"acl modify\" line")
+        self.config.update(pve={"url": url, "token": token, "secret": secret, "fingerprint": cert["fingerprint"]})
+        self.collector.reset()
+        return info
+
+    def discover(self):
+        if not self.finding.acquire(blocking=False):
+            raise Bad("Already looking. Give it a moment")
+        try:
+            c = self.config.get()
+            if not c["pve"]["secret"]:
+                raise Bad("Connect to Proxmox first")
+            end = time.time() + 25
+            while not self.collector.snap["guests"] and not self.collector.snap["error"] and time.time() < end:
+                time.sleep(0.5)
+            p = c["pve"]
+            return tiles.discover(Pve(p["url"], p["token"], p["secret"], p["fingerprint"]), self.collector.snap["guests"], c["tiles"])
+        finally:
+            self.finding.release()
+
+    def sensors(self, b):
+        node = text(b.get("node"), 60, "node", True)
+
+        def f(k):
+            v = b.get(k)
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and -100 < v < 100000 else None
+        fans = [float(x) if isinstance(x, (int, float)) else 0 for x in b.get("fans") or []][:32] if isinstance(b.get("fans"), list) else []
+        if len(self.collector.sensors) < 50 or node in self.collector.sensors:
+            self.collector.sensors[node] = {"t": time.time(), "temp": f("temp"), "watts": f("watts"), "inlet": f("inlet"), "exhaust": f("exhaust"), "fans": fans}
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    address_family = socket.AF_INET
+
+    def __init__(self, addr, app):
+        super().__init__(addr, Handler)
+        self.app = app
+
+    def handle_error(self, request, client):  # a browser closing a tab is not worth a page of log
+        pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+    server_version, sys_version = "proxmox-dashboard-aio", ""
+
+    def log_message(self, *a):
+        pass
+
+    @property
+    def app(self):
+        return self.server.app
+
+    def token(self):
+        try:
+            m = SimpleCookie(self.headers.get("Cookie", "")).get("dash")
+            return m.value if m else ""
+        except Exception:
+            return ""
+
+    def admin(self):
+        return self.app.sessions.ok(self.token())
+
+    def viewer(self):
+        c = self.app.config.d
+        return bool(c["password"]) and (c["open_view"] or self.admin()) or self.app.demo
+
+    def reply(self, status, body, ctype="application/json", extra=(), csp=CSP):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(body))), ("Cache-Control", "no-store" if ctype == "application/json" else "no-cache"),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", csp), *extra):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def cookie(self, value, age):
+        safe = "; Secure" if self.headers.get("X-Forwarded-Proto", "") == "https" else ""
+        return [("Set-Cookie", "dash=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (value, age, safe))]
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        u = urlsplit(self.path)
+        p, a = u.path, self.app
+        try:
+            if p == "/healthz":
+                return self.reply(200, {"ok": True})
+            if p == "/" or p == "/index.html":
+                return self.reply(200, *a.files["index.html"])
+            if p.startswith("/static/") and p[8:] in a.files:
+                return self.reply(200, *a.files[p[8:]])
+            if p == "/api/state":
+                return self.reply(200, {"setup": bool(a.config.d["password"]) or a.demo, "view": self.viewer(), "admin": self.admin(), "title": a.config.d["title"] if self.viewer() else ""})
+            if p.startswith("/api/") or p.startswith("/cams/"):
+                if not self.viewer():
+                    return self.reply(401, {"error": "Please sign in"})
+                if p == "/api/data":
+                    return self.reply(200, a.data(self.admin()))
+                if p == "/api/history":
+                    node = (parse_qs(u.query).get("node") or [""])[0]
+                    return self.reply(200, a.collector.history(node))
+                if p == "/cams/api/ws":
+                    return cameras.tunnel(self, u.query, a.config.get()["cameras"])
+                if p.startswith("/cams/") and p[6:] in cameras.PLAYER:
+                    s, body, ctype = cameras.player_file(p[6:])
+                    return self.reply(s, body, ctype, csp=CAM_CSP)
+                if p == "/api/settings":
+                    if not self.admin():
+                        return self.reply(401, {"error": "Please sign in"})
+                    return self.reply(200, a.settings())
+            return self.reply(404, {"error": "Not found"})
+        except PveError as e:
+            self.reply(502, {"error": e.text})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception as e:
+            print("web:", p, repr(e), flush=True)
+            self.close_connection = True
+            try:
+                self.reply(500, {"error": "Something went wrong (%s)" % type(e).__name__})
+            except OSError:
+                pass
+
+    def body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 <= n <= 262144:
+            self.close_connection = True
+            raise Bad("That's too much at once", 413)
+        try:
+            b = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            b = None
+        if not isinstance(b, dict):
+            raise Bad("That request doesn't look right")
+        return b
+
+    def do_POST(self):
+        p, a, ip = urlsplit(self.path).path, self.app, self.client_address[0]
+        try:
+            b = self.body()
+            if p == "/api/sensors":
+
+                if not hmac.compare_digest(self.headers.get("X-Sensor-Key", "").encode(), a.config.d["sensor_key"].encode() or b"-"):
+                    raise Bad("Wrong sensor key", 403)
+                a.sensors(b)
+                return self.reply(200, {"ok": True})
+            if self.headers.get("X-Dash") != "1":  # other websites can't add this header, so they can't press our buttons
+                raise Bad("That request didn't come from the dashboard", 403)
+            if a.demo:
+                raise Bad("This is the demo, so nothing can be changed", 403)
+            if p == "/api/setup":
+                if a.config.d["password"]:
+                    raise Bad("This dashboard already has a password", 403)
+                a.config.update(password=auth.make_hash(self.new_password(b.get("password"))))
+                return self.reply(200, {"ok": True}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+            if p == "/api/login":
+                if a.sessions.locked(ip):
+                    raise Bad("Too many tries. Wait five minutes and try again", 429)
+                if not auth.check_hash(str(b.get("password", ""))[:200], a.config.d["password"]):
+                    a.sessions.failed(ip)
+                    raise Bad("That password isn't right", 401)
+                return self.reply(200, {"ok": True}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+            if not self.admin():
+                raise Bad("Please sign in", 401)
+            if p == "/api/logout":
+                a.sessions.drop(self.token())
+                return self.reply(200, {"ok": True}, extra=self.cookie("", 0))
+            if p == "/api/settings":
+                a.save(b)
+                return self.reply(200, a.settings())
+            if p == "/api/password":
+                if not auth.check_hash(str(b.get("old", ""))[:200], a.config.d["password"]):
+                    raise Bad("Your current password isn't right")
+                a.config.update(password=auth.make_hash(self.new_password(b.get("password"))))
+                a.sessions.drop()
+                return self.reply(200, {"ok": True}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+            if p == "/api/connect":
+                return self.reply(200, a.connect(b))
+            if p == "/api/disconnect":
+                a.config.update(pve={"url": "", "token": "", "secret": "", "fingerprint": ""})
+                a.collector.reset()
+                return self.reply(200, a.settings())
+            if p == "/api/discover":
+                return self.reply(200, a.discover())
+            if p == "/api/alerts/test":
+                c = a.config.get()
+                if not c["alerts"]["url"]:
+                    raise Bad("Save an alert address first")
+                try:
+                    alerts.send(c, "Test from your dashboard", "Alerts are working. This is only a test.", 3, "white_check_mark")
+                except Exception as e:
+                    raise Bad("Couldn't send it: %s" % (getattr(e, "reason", None) or e))
+                return self.reply(200, {"ok": True})
+            raise Bad("Not found", 404)
+        except Bad as e:
+            self.reply(e.status, {"error": e.text})
+        except PveError as e:
+            self.reply(400, {"error": e.text})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception as e:
+            print("web:", p, repr(e), flush=True)
+            self.reply(500, {"error": "Something went wrong (%s)" % type(e).__name__})
+
+    @staticmethod
+    def new_password(v):
+        if not isinstance(v, str) or not 8 <= len(v) <= 200:
+            raise Bad("Pick a password with at least 8 characters")
+        return v
