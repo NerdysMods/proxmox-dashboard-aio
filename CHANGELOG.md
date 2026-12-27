@@ -2,6 +2,19 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.3.0 (December 27, 2026)
+
+**New**
+- **Events tab** for people who record their cameras with Neolink.NET. Opening it plays the newest event in a pop-up window. The arrows go to the next one, and if you stay on the newest, new events play by themselves.
+- Pick a camera, or just people, vehicles, animals or motion.
+- The latest events also show on the Home page, and each camera shows its events today and when the last one was. Both can be turned off in Layout and colors.
+- The Back button on a phone or in a browser now closes a camera pop-up instead of leaving the page.
+
+**Fixed**
+- Pictures and icons no longer flicker when the page refreshes.
+
+To turn on events, see [Camera events](README.md#camera-events).
+
 ## 0.2.3 (December 27, 2026)
 
 - New pictures from a real server that runs this dashboard. Nothing in the dashboard itself changed.

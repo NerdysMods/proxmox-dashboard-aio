@@ -39,6 +39,7 @@ If you already run Uptime Kuma, Scrutiny or your own ntfy server, they show up a
 | Tab | What's there |
 |---|---|
 | **Home** | A box that lists current problems, your apps with a green or red dot, and live cameras |
+| **Events** | Recorded clips from your cameras, newest first. Shows up once you [turn it on](#camera-events) |
 | **Server** | CPU, memory, disk, waiting updates, every container and VM with the busiest first, and 24-hour graphs |
 | **Storage** | How full each storage is, ZFS pool health, and the health of each drive |
 | **Backups** | The last good backup of every container and VM, and any that failed |
@@ -91,7 +92,25 @@ It recognises these: Plex, Jellyfin, Emby, Immich, Navidrome, Audiobookshelf, Ka
 
 - **Cameras:** any camera with an RTSP address. Paste it in Settings. Playback uses [go2rtc](https://github.com/AlexxIT/go2rtc).
 - **CPU temperature, fans and power:** Proxmox doesn't share these, so Settings gives you a small helper to paste on the server. `dashboard-sensors remove` takes it off again.
+- **Camera events:** see below.
 - **Internet speed:** works if your router (like OPNsense) runs in Proxmox.
+
+## Camera events
+
+![The Events tab](docs/events.png)
+
+This works with [Neolink.NET](https://github.com/borexola/Neolink.NET), which records Reolink cameras. In the folder where you installed the dashboard, tell it where the recordings are:
+
+```bash
+echo "RECORDINGS=/path/to/recordings" >> .env
+docker compose up -d
+```
+
+It's the folder that has one folder for each camera inside, and Docker has to be able to read it. The dashboard only ever reads it.
+
+Opening the **Events** tab plays the newest event in a pop-up. Use the arrows on screen or on your keyboard to go through the rest. If you stay on the newest one, new events play by themselves as they come in.
+
+A camera gets its own name on its events when its stream address in Settings has the recordings folder's name in it, like `cam1` in `rtsp://192.168.1.20:8554/cam1/mainStream`.
 
 ## Everyday things
 
@@ -130,7 +149,7 @@ docker compose run --rm -e DEMO=1 -p 8089:8080 --no-deps dashboard
 
 ## For developers
 
-Plain Python and JavaScript, with no packages to install.
+Plain Python and JavaScript. The only package is Pillow, which makes small pictures for the Events tab, and it runs without that too.
 
 ```bash
 python3 -m unittest tests.test_dashboard    # uses a pretend Proxmox server

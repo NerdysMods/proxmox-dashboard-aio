@@ -6,6 +6,7 @@ services:
       - "8088:8080"        # open http://<this machine>:8088
     volumes:
       - data:/data         # your settings live here
+      - ${RECORDINGS:-none}:/recordings:ro   # camera events, only if you use them: see the README
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
@@ -19,3 +20,4 @@ services:
 
 volumes:
   data:
+  none:
