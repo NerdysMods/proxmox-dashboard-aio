@@ -137,6 +137,31 @@ class Naming(unittest.TestCase):
         self.assertEqual([b["id"] for b in r["blind"]], ["100"])
         self.assertEqual(again["found"], [])
 
+    def test_a_server_stuck_on_old_encryption_is_still_up(self):
+        import socket, ssl, warnings
+        d = tempfile.mkdtemp()
+        fake_pve.start(fake_pve.State(), d).shutdown()  # makes a certificate
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            c.set_ciphers("DEFAULT:@SECLEVEL=0")
+            c.minimum_version, c.maximum_version = ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1
+        c.load_cert_chain(os.path.join(d, "c.pem"), os.path.join(d, "k.pem"))
+        s = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            for _ in range(2):
+                a, _addr = s.accept()
+                try:
+                    with c.wrap_socket(a, server_side=True) as t:
+                        t.recv(4096)
+                        t.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                except OSError:
+                    pass
+        threading.Thread(target=serve, daemon=True).start()
+        self.assertTrue(tiles.check("https://127.0.0.1:%d" % s.getsockname()[1]))
+        s.close()
+
     def test_dashboards_that_name_other_apps(self):
         many = "adguard grafana gitea sonarr radarr plex"
         self.assertEqual(self.named(3000, "<title>My lab</title>" + many + '<link href="/homepage.ico">'), "Homepage")
@@ -334,6 +359,16 @@ class SettingsPage(Base):
         self.col.snap = self.col.read(self.config.get())
         keys = {p["key"] for p in self.app.problems()}
         self.assertTrue({"temp:pve1", "fan:pve1:1"} <= keys)
+
+
+class DemoMode(Base):
+    def test_settings_can_be_seen_but_not_changed(self):
+        self.app.demo = True
+        self.assertEqual(self.ask("GET", "/api/settings")[0], 200)
+        self.assertTrue(self.ask("GET", "/api/data")[1]["admin"])
+        for p in ("setup", "login", "settings", "password", "connect", "disconnect", "discover", "look", "alerts/test"):
+            self.assertEqual(self.ask("POST", "/api/" + p, {"password": "correct horse", "title": "x", "url": "http://a"})[0], 403, p)
+        self.assertEqual(self.config.get()["title"], "Homelab")
 
 
 class Version(unittest.TestCase):
