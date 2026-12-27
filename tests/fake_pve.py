@@ -29,6 +29,7 @@ class State:
         self.guests = [guest(100, "media", cpu=0.5), guest(101, "photos"), guest(102, "smart-home", "qemu"), guest(103, "old-box", status="stopped"), guest(900, "tmpl", template=1)]
         self.onboot = {100: 1, 101: 1, 102: 1}
         self.ip, self.pool, self.disk, self.store, self.seen = ip, "ONLINE", "PASSED", 500, []
+        self.gateway = "192.0.2.1"
         t = NOW - 86400
         self.tasks = [
             {"upid": "UPID:pve1:1:2:3:vzdump::root@pam:", "id": "", "starttime": t, "endtime": t + 900, "status": "job errors", "type": "vzdump"},
@@ -88,6 +89,8 @@ class State:
         m = re.fullmatch(n + r"/(lxc|qemu)/(\d+)/config", p)
         if m:
             return {"onboot": self.onboot.get(int(m.group(2)), 0)}
+        if p == n + "/network":
+            return [{"iface": "eno1", "type": "eth"}, {"iface": "vmbr0", "type": "bridge", "address": self.ip, "gateway": self.gateway}]
         if re.fullmatch(n + r"/lxc/\d+/interfaces", p):
             return [{"name": "lo", "ip-addresses": [{"ip-address-type": "inet", "ip-address": "127.0.0.1"}]}] + ([{"name": "eth0", "ip-addresses": [{"ip-address-type": "inet", "ip-address": self.ip}]}] if "/100/" in p else [])
         return None

@@ -116,6 +116,21 @@ class Naming(unittest.TestCase):
         finally:
             tiles.fetch = real
 
+    def test_the_router_is_found_through_the_gateway(self):
+        st = fake_pve.State()
+        guests = [{"id": "100", "name": "media", "type": "lxc", "node": "pve1", "status": "running"}, {"id": "103", "name": "my-opnsense", "type": "qemu", "node": "pve1", "status": "running"}]
+        pve_ = type("P", (), {"get": lambda self, p, *a: st.answer(p) or []})()
+        real = tiles.is_open, tiles.fetch
+        tiles.is_open, tiles.fetch = lambda ip, port: (ip, port) == ("192.0.2.1", 443), lambda url, *a, **k: (200, "<title>Login | OPNsense</title>")
+        try:
+            r = tiles.discover(pve_, guests, [])
+            again = tiles.discover(pve_, guests, [{"url": "https://192.0.2.1", "guest": "103"}])
+        finally:
+            tiles.is_open, tiles.fetch = real
+        self.assertEqual([(f["name"], f["url"], f["guest"]) for f in r["found"]], [("OPNsense", "https://192.0.2.1", "103")])
+        self.assertEqual([b["id"] for b in r["blind"]], ["100"])
+        self.assertEqual(again["found"], [])
+
     def test_dashboards_that_name_other_apps(self):
         many = "adguard grafana gitea sonarr radarr plex"
         self.assertEqual(self.named(3000, "<title>My lab</title>" + many + '<link href="/homepage.ico">'), "Homepage")
@@ -260,6 +275,34 @@ class SettingsPage(Base):
             self.assertEqual(s, 400, (body, r))
         self.assertEqual(self.config.get()["tiles"], [])
 
+    def test_no_address_means_nothing_to_check(self):
+        self.ready()
+        r = self.ask("POST", "/api/settings", {"tiles": [{"name": "Tailscale", "url": "", "check": "auto", "guest": "100"}, {"name": "B", "url": "http://a", "check": ""}]})[1]
+        self.assertEqual([t["check"] for t in r["tiles"]], ["off", "auto"])
+
+    def test_look(self):
+        self.ready()
+        l = self.ask("GET", "/api/settings")[1]["look"]
+        for bad in ({"bg": "red"}, {"accent": "#12345"}, {"bg": "#1e293b;}"}, {"size": "xl"}, {"size": ""}, {"width": ["full"]}, {"order": "x"}, {"order": ["a"] * 300}):
+            self.assertEqual(self.ask("POST", "/api/settings", {"look": {**l, **bad}})[0], 400, bad)
+        s, r = self.ask("POST", "/api/settings", {"look": {**l, "bg": "#EFE7DA", "size": "l", "hide": ["storage", "home"], "order": ["*cameras", "Media", "Media", 5], "junk": 1}})
+        self.assertEqual((s, r["look"]["bg"], r["look"]["hide"], r["look"]["order"]), (200, "#efe7da", ["storage"], ["*cameras", "Media"]))
+        self.assertNotIn("junk", r["look"])
+        self.assertEqual(self.ask("GET", "/api/state", cookie="")[1]["look"], r["look"])  # the sign-in page uses it too
+        self.assertEqual(self.ask("POST", "/api/settings", {"tiles": [{"name": "X", "group": "*cameras"}]})[1]["tiles"][0]["group"], "cameras")
+
+    def test_old_settings_get_the_new_ones(self):
+        store.write_json("config.json", {"title": "Mine"})
+        self.assertEqual(store.Config().get()["look"], store.DEFAULTS["look"])
+
+    def test_looking_at_an_address_needs_a_sign_in(self):
+        self.ready()
+        self.assertEqual(self.ask("POST", "/api/look", {"url": "http://192.0.2.9"}, cookie="")[0], 401)
+        self.assertEqual(self.ask("POST", "/api/look", {"url": "file:///etc/passwd"})[0], 400)
+        self.assertEqual(self.ask("POST", "/api/look", {"url": "127.0.0.1:9"})[1], {"up": False, "url": "http://127.0.0.1:9", "app": None})
+        port = self.srv.server_address[1]
+        self.assertEqual(self.ask("POST", "/api/look", {"url": "127.0.0.1:%d/healthz" % port})[1], {"up": True, "url": "http://127.0.0.1:%d/healthz" % port, "app": None})
+
     def test_camera_passwords_stay_on_the_server(self):
         self.ready()
         src = "rtsp://admin:hunter2@192.0.2.5/main"
@@ -293,6 +336,9 @@ class Apps(unittest.TestCase):
         for a in tiles.APPS:
             self.assertRegex(a[1], r"^[a-z0-9.-]+$")
             self.assertTrue(re.search(a[6], a[0], re.I), a[0])
+        for q in tiles.QUIET:
+            self.assertRegex(q[1], r"^[a-z0-9.-]+$")
+            self.assertEqual(tiles.hint(q[0])["name"], q[0])
 
 
 if __name__ == "__main__":
