@@ -77,15 +77,16 @@ function look(l) {
   try { localStorage.setItem("look", k); } catch (e) { /* private window: it just loads a moment later */ }
 }
 try { look(JSON.parse(localStorage.getItem("look"))); } catch (e) { /* first visit */ }
-const NAMED = { "*cameras": "Cameras", "*server": "Server numbers" };
+const NAMED = { "*cameras": "Cameras", "*events": "Camera events", "*server": "Server numbers" };
 // Section names from top to bottom. New ones go last, with the cameras after the apps
 function sections(tiles, cams, l) {
-  const all = [...(l.strip ? ["*server"] : []), ...new Set(tiles.map(t => t.group)), ...(cams.length ? ["*cameras"] : [])], o = l.order.filter(x => all.includes(x));
+  const evs = D && D.events.on && l.events, all = [...(l.strip ? ["*server"] : []), ...new Set(tiles.map(t => t.group)), ...(evs ? ["*events"] : []), ...(cams.length ? ["*cameras"] : [])], o = l.order.filter(x => all.includes(x));
+  if (evs && !o.includes("*events") && o.includes("*cameras")) o.splice(o.indexOf("*cameras"), 0, "*events"); // events sit above the cameras until they're moved
   return o.concat(all.filter(x => !o.includes(x)));
 }
 
 let D = null, H = {}, node = "", drawn = "", misses = 0, timer = 0;
-const TABS = [["home", "Home"], ["server", "Server"], ["storage", "Storage"], ["backups", "Backups"], ["settings", "Settings"]];
+const TABS = [["home", "Home"], ["events", "Events"], ["server", "Server"], ["storage", "Storage"], ["backups", "Backups"], ["settings", "Settings"]];
 const tab = () => { const h = location.hash.slice(1).split("/")[0]; return TABS.some(t => t[0] === h) ? h : "home"; };
 const ago = t => { const s = D.now - t; return s < 90 ? "just now" : dur(s) + " ago"; };
 const card = (label, value, sub, extra) => '<div class="card"><div class="lab">' + esc(label) + '</div><div class="val">' + value + "</div>" + (extra || "") + '<div class="sub">' + esc(sub) + "</div></div>";
@@ -101,8 +102,14 @@ function tileHtml(t) {
     (g && !off && LOOK.stats ? '<span class="mini"><span>CPU ' + small(g.cpu) + "%</span><span>Memory " + mem(g.mem) + "</span></span>" : "");
   return t.url ? '<a class="tile' + (st === "down" ? " isdown" : "") + '" href="' + esc(t.url) + '" target="_blank" rel="noopener noreferrer">' + inner + "</a>" : '<div class="tile' + (st === "down" ? " isdown" : "") + '">' + inner + "</div>";
 }
+// How a camera is doing: events since midnight, and the last one
+function camMini(c) {
+  const e = D.events.on && LOOK.stats && Object.values(D.events.cams).find(x => x.id === c.id); if (!e) return "";
+  const n = e.recent.filter(t => t * 1000 >= new Date().setHours(0, 0, 0, 0)).length;
+  return '<span class="mini"><span>' + plural(n, "event") + " today</span>" + (e.last ? "<span>Last " + esc(D.now - e.last < 3600 ? ago(e.last).replace(" minutes", " min").replace(" minute", " min") : ago(e.last)) + "</span>" : "") + "</span>";
+}
 const camsHtml = () => '<div class="grid tiles"><button type="button" class="tile" data-wall>' + icon({ name: "All" }) + '<span class="tx"><b>All cameras</b>' + (LOOK.desc ? "<span>Watch them together</span>" : "") + "</span></button>" +
-  D.cameras.map((c, i) => '<button type="button" class="tile" data-cam="' + i + '">' + icon({ name: c.name }) + '<span class="tx"><b>' + esc(c.name) + "</b>" + (LOOK.desc ? "<span>Live view</span>" : "") + "</span></button>").join("") + "</div>";
+  D.cameras.map((c, i) => '<button type="button" class="tile" data-cam="' + i + '">' + icon({ name: c.name }) + '<span class="tx"><b>' + esc(c.name) + "</b>" + (LOOK.desc ? "<span>Live view</span>" : "") + "</span>" + camMini(c) + "</button>").join("") + "</div>";
 function stripHtml() {
   const s = D.snap, up = s.nodes.filter(n => n.online); if (!up.length) return "";
   const sum = f => up.reduce((a, n) => a + f(n), 0), cpu = sum(n => n.cpu * n.cores) / (sum(n => n.cores) || 1), m = sum(n => n.mem), mm = sum(n => n.maxmem), st = s.storages.filter(x => x.active && x.total).map(x => ({ x, u: pct(x.used, x.total), lim: D.limits.storages[x.name] || D.limits.storage })).sort((a, b) => b.u - a.u)[0];
@@ -114,6 +121,7 @@ function stripHtml() {
 function homeHtml() {
   let h = sections(D.tiles, D.cameras, LOOK).map(g => {
     if (g === "*server") { const x = stripHtml(); return x ? sect("Server", x) : ""; }
+    if (g === "*events") return sect("Camera events", Events.rowHtml());
     return sect(NAMED[g] || g, g === "*cameras" ? camsHtml() : '<div class="grid tiles">' + D.tiles.filter(t => t.group === g).map(tileHtml).join("") + "</div>");
   }).join("");
   if (!D.tiles.length) h += '<div class="card empty"><b>No apps here yet</b><p>' + (D.admin ? 'Let the dashboard find them, or add your own.</p><a class="btn main" href="#settings/tiles">Add apps</a>' : "Sign in to add some.</p>") + "</div>";
@@ -263,6 +271,11 @@ async function drawCharts() {
 }
 
 // ---- the page ----
+// Put new content in place, but keep pictures that are already loaded, so they don't flicker
+function reuse(el, html) {
+  const old = new Map($$("img", el).filter(i => i.complete && i.naturalWidth).map(i => [i.getAttribute("src") + i.className, i])); el.innerHTML = html;
+  $$("img", el).forEach(i => { const k = i.getAttribute("src") + i.className, o = old.get(k); if (o) { i.replaceWith(o); old.delete(k); } });
+}
 function shell() {
   $("#app").innerHTML = '<header><h1></h1><nav aria-label="Pages"></nav><div class="right"><span id="clock"></span><span id="who"></span></div></header><div id="status"></div><main id="main" tabindex="-1"></main><div id="charts"></div><footer></footer>';
   drawn = "";
@@ -270,11 +283,11 @@ function shell() {
 function draw() {
   if (!D) return;
   if (!$("#main")) shell();
-  const t = tab() === "settings" && !D.admin ? "home" : tab();
+  const t = tab() === "settings" && !D.admin || tab() === "events" && !D.events.on ? "home" : tab();
   document.title = (D.problems.length ? "(" + D.problems.length + ") " : "") + D.title;
   $("header h1").textContent = D.title;
   $("footer").innerHTML = "Version " + esc(D.version) + ' \u00B7 <a href="https://github.com/NerdysMods/proxmox-dashboard-aio/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">What\'s new</a>';
-  const nav = TABS.filter(x => (x[0] !== "settings" || D.admin) && !LOOK.hide.includes(x[0])).map(x => {
+  const nav = TABS.filter(x => (x[0] !== "settings" || D.admin) && !LOOK.hide.includes(x[0]) && (x[0] !== "events" || D.events.on)).map(x => {
     const mine = D.problems.filter(p => p.tab === x[0] && x[0] !== "home");
     return '<a href="#' + (x[0] === "home" ? "" : x[0]) + '"' + (x[0] === t ? ' aria-current="page"' : "") + ">" + x[1] + (mine.length ? '<em class="' + (mine.some(p => p.level === "bad") ? "bad" : "") + '" title="' + plural(mine.length, "problem") + '">' + mine.length + "</em>" : "") + "</a>";
   }).join("");
@@ -282,12 +295,14 @@ function draw() {
   const who = D.demo ? "Demo" : D.admin ? '<button type="button" class="btn quiet" id="out">Sign out</button>' : '<button type="button" class="btn quiet" id="in">Sign in</button>';
   if ($("#who").dataset.h !== who) { $("#who").innerHTML = who; $("#who").dataset.h = who; }
   tick();
-  const key = t + "|" + misses + "|" + location.hash + "|" + JSON.stringify([{ ...D.snap, t: !!D.snap.t }, D.problems, D.tiles, D.cameras, D.guests, D.limits, D.notes, D.look, Math.floor(D.now / 60)]);
+  const key = t + "|" + misses + "|" + location.hash + "|" + JSON.stringify([{ ...D.snap, t: !!D.snap.t }, D.problems, D.tiles, D.cameras, D.guests, D.limits, D.notes, D.look, D.events, Math.floor(D.now / 60)]);
   if (t === "settings") { if (!drawn.startsWith("settings")) { drawn = "settings"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Settings.open($("#main")); } return; }
+  if (t === "events") { if (drawn !== "events") { drawn = "events"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Events.open($("#main"), true); } else Events.tick(); return; }
+  Events.tick();
   if (key !== drawn) {
     drawn = key;
     $("#status").innerHTML = (t === "home" ? statusHtml() : "") + (D.notes || []).map(n => '<div class="box w"><b>! ' + esc(n) + "</b></div>").join("");
-    $("#main").innerHTML = { home: homeHtml, server: serverHtml, storage: storageHtml, backups: backupsHtml }[t]();
+    reuse($("#main"), { home: homeHtml, server: serverHtml, storage: storageHtml, backups: backupsHtml }[t]());
   }
   drawCharts();
 }
@@ -316,6 +331,8 @@ document.addEventListener("click", e => {
   else if (t.dataset.node) { node = t.dataset.node; H.key = ""; drawCharts(); }
   else if (t.dataset.wall !== undefined) Cameras.wall(D.cameras);
   else if (t.dataset.cam) Cameras.open(D.cameras, +t.dataset.cam);
+  else if (t.dataset.event) Events.fromHome(t.dataset.event);
+  else if (t.getAttribute("href") === "#events" && drawn === "events") { e.preventDefault(); Events.watch(); } // already here: play the newest again
 });
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); if (D && !(tab() === "settings" && drawn.startsWith("settings"))) draw(); else if (D) Settings.jump(); });
 window.addEventListener("resize", () => { clearTimeout(window.rz); window.rz = setTimeout(() => D && drawCharts(), 200); });
