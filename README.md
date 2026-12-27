@@ -6,7 +6,7 @@ An all-in-one page for your homelab. It shows your apps, server, storage, backup
 
 ## Install
 
-You need a computer, VM or container on your network with [Docker](https://docs.docker.com/engine/install/).
+You need a computer, VM or container on your network with [Docker](https://docs.docker.com/engine/install/) and git.
 
 ```bash
 git clone https://github.com/NerdysMods/proxmox-dashboard-aio.git
@@ -22,6 +22,18 @@ Then open `http://<that computer's address>:8088`. The page walks you through th
 
 There are no files to edit. Everything else is in the **Settings** tab.
 
+**Docker and Proxmox are all you need.** There's nothing else to download, and no accounts to make:
+
+| Job | How it's done |
+|---|---|
+| Is each app up? | Built in |
+| Drive health | Built in. It shows what Proxmox reads from each drive |
+| Problems and warnings | Built in, on the Home tab |
+| Phone alerts | Optional. Install the free [ntfy](https://ntfy.sh) app on your phone and pick a topic name. There's no server to run |
+| Using it away from home | Optional. Any VPN works, such as WireGuard or Tailscale |
+
+If you already run Uptime Kuma, Scrutiny or your own ntfy server, they show up as tiles like any other app.
+
 ## What you get
 
 | Tab | What's there |
@@ -34,7 +46,7 @@ There are no files to edit. Everything else is in the **Settings** tab.
 
 <img src="docs/server.png" width="640" alt="The Server tab"> <img src="docs/phone.png" width="220" alt="On a phone">
 
-**Phone alerts** go through [ntfy](https://ntfy.sh), which is free. You get one message when a problem starts and a quiet one when it's fixed.
+**Phone alerts**, if you turn them on, send one message when a problem starts and a quiet one when it's fixed.
 
 ## My own setup
 
@@ -44,7 +56,7 @@ The pictures above use made-up numbers. These are from my real server, with the 
 
 <img src="docs/my-server.png" width="420" alt="My Server tab"> <img src="docs/my-storage.png" width="420" alt="My Storage tab">
 
-Mine is the hand-built version this project came from. It runs on [Homepage](https://gethomepage.dev), so it looks a little different, and a few things on it aren't in this project: the row of camera clips, and the numbers from Uptime Kuma, Scrutiny and Pi-hole.
+Mine is the hand-built version this project came from. It runs on [Homepage](https://gethomepage.dev), so it looks a little different, and a few things on it aren't in this project: the row of camera clips, and the numbers from Uptime Kuma, Scrutiny and Pi-hole. You don't need any of those to use this.
 
 ## If it didn't find something
 
@@ -57,7 +69,7 @@ Everyone's setup is different, so you can fix anything by hand in **Settings**:
 
 For VMs, Proxmox only knows the address if the [QEMU guest agent](https://pve.proxmox.com/wiki/Qemu-guest-agent) is installed. Containers work without it.
 
-It recognises these: Plex, Jellyfin, Emby, Immich, Navidrome, Audiobookshelf, Kavita, Komga, Calibre-Web, Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr, Overseerr, Tautulli, qBittorrent, SABnzbd, Transmission, Nextcloud, Paperless, Syncthing, Vaultwarden, Pi-hole, AdGuard Home, Nginx Proxy Manager, OPNsense, pfSense, UniFi, Home Assistant, Node-RED, Zigbee2MQTT, Frigate, Neolink.NET, Proxmox Backup Server, Portainer, Uptime Kuma, Grafana, Prometheus, Netdata, Scrutiny, Gitea, Forgejo, n8n, Open WebUI and ntfy. To add one, put a line in the list at the top of [`app/tiles.py`](app/tiles.py).
+It recognises these: Plex, Jellyfin, Emby, Immich, Navidrome, Audiobookshelf, Kavita, Komga, Calibre-Web, Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr, Overseerr, Tautulli, qBittorrent, SABnzbd, Transmission, Nextcloud, Paperless, Syncthing, Vaultwarden, Pi-hole, AdGuard Home, Nginx Proxy Manager, OPNsense, pfSense, UniFi, Home Assistant, Node-RED, Zigbee2MQTT, Frigate, Neolink.NET, Proxmox Backup Server, Portainer, Uptime Kuma, Grafana, Prometheus, Netdata, Scrutiny, Gitea, Forgejo, n8n, Open WebUI, Homepage, Homarr and ntfy. To add one, put a line in the list at the top of [`app/tiles.py`](app/tiles.py).
 
 ## Optional extras
 
