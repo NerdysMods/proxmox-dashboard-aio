@@ -1,0 +1,25 @@
+# What's new
+
+The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
+
+## 0.2.1 (December 27, 2026)
+
+- The version now shows at the bottom of every page, with a link to this list.
+- After a password reset, you go straight back to your dashboard instead of being asked to connect Proxmox again.
+
+## 0.2.0 (December 27, 2026)
+
+**New**
+- **Layout and colors** in Settings: nine ready-made looks, dark and light, or any two colors of your own. Also tile size, page width, which tabs show, and what's on the Home page.
+- Drag apps to reorder them or move them to another section. Sections can be renamed and moved.
+- **Check it** tests an app's address and fills in its name, icon and section.
+- Containers and VMs without a page are listed, usually with the name and icon filled in, so adding them takes one click.
+- Your router is found by itself when it runs in Proxmox, even without the guest agent.
+
+**Fixed**
+- An app with no web address showed as down even while its container was running.
+
+## 0.1.0 (December 27, 2026)
+
+- First version: apps, server, storage, backups, cameras, warnings and phone alerts.
+- Homepage was shown as AdGuard Home when finding apps. Fixed the same day.

@@ -101,6 +101,8 @@ docker compose logs dashboard                                     # something's 
 docker compose down                                               # stop it, keep the settings
 ```
 
+The version you have is at the bottom of the dashboard. Every update is listed in [What's new](CHANGELOG.md).
+
 To use another port, change `8088` in `docker-compose.yml`.
 
 Just want to look around first? This shows made-up numbers at port 8089:
