@@ -45,6 +45,12 @@ If you already run Uptime Kuma, Scrutiny or your own ntfy server, they show up a
 | **Backups** | The last good backup of every container and VM, and any that failed |
 | **Settings** | Everything you can change: apps, layout, colors, cameras, alerts and warnings |
 
+**The Events tab**, with drawn example pictures instead of real cameras:
+
+<img src="docs/events.png" width="420" alt="The Events tab with example events"> <img src="docs/events-popup.png" width="420" alt="An example event open in the pop-up window, with arrows on both sides">
+
+**The Server tab, and Home on a phone:**
+
 <img src="docs/server.png" width="640" alt="The Server tab"> <img src="docs/phone.png" width="220" alt="On a phone">
 
 **Phone alerts**, if you turn them on, send one message when a problem starts and a quiet one when it's fixed.
@@ -56,9 +62,9 @@ If you already run Uptime Kuma, Scrutiny or your own ntfy server, they show up a
 Open the **Settings** tab at the top, next to Backups. In **Layout and colors**:
 
 - **Colors:** pick a ready-made look, dark or light, or any two colors of your own. The text adjusts so it stays readable.
-- **Layout:** tile size, page width, which tabs show, and what's on the Home page.
+- **Layout:** tile size, page width, and what's on the Home page.
 
-In **Apps**, drag apps where you want them, and rename or move whole sections.
+In **Apps**, drag apps where you want them, and rename or move whole sections. In **Tabs**, drag the tabs at the top into any order, or hide the ones you don't use.
 
 <img src="docs/settings.png" width="640" alt="The Layout and colors settings">
 
@@ -97,8 +103,6 @@ It recognises these: Plex, Jellyfin, Emby, Immich, Navidrome, Audiobookshelf, Ka
 
 ## Camera events
 
-![The Events tab](docs/events.png)
-
 This works with [Neolink.NET](https://github.com/borexola/Neolink.NET), which records Reolink cameras. In the folder where you installed the dashboard, tell it where the recordings are:
 
 ```bash
@@ -108,7 +112,7 @@ docker compose up -d
 
 It's the folder that has one folder for each camera inside, and Docker has to be able to read it. The dashboard only ever reads it.
 
-Opening the **Events** tab plays the newest event in a pop-up. Use the arrows on screen or on your keyboard to go through the rest. If you stay on the newest one, new events play by themselves as they come in.
+Click an event in the **Events** tab, or press **Watch newest**, and it plays in a pop-up. Use the arrows on screen or on your keyboard to go through the rest. If you stay on the newest one, new events play by themselves as they come in.
 
 A camera gets its own name on its events when its stream address in Settings has the recordings folder's name in it, like `cam1` in `rtsp://192.168.1.20:8554/cam1/mainStream`.
 

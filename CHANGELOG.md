@@ -2,6 +2,12 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.3.1 (December 27, 2026)
+
+- New **Tabs** section in Settings: drag the tabs at the top into any order, or hide the ones you don't use.
+- Opening the Events tab now just shows your events. Click one, or press **Watch newest**, to open the pop-up.
+- Example pictures of the Events tab on the project page.
+
 ## 0.3.0 (December 27, 2026)
 
 **New**
