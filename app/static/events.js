@@ -14,11 +14,11 @@ const Events = {
   ask: (cam, kind, before) => api("/api/events?cam=" + encodeURIComponent(cam) + "&type=" + encodeURIComponent(kind) + (before ? "&before=" + before : "")),
 
   // ---- the tab ----
-  async open(root, pop) {
+  async open(root) {
     Events.root = root; root.innerHTML = '<p class="wait">Loading</p>';
     try { await Events.reload(); } catch (e) { root.innerHTML = '<p class="wait">' + esc(e.message) + "</p>"; return; }
     if (tab() !== "events") return;
-    Events.draw(); if (pop) Events.watch();
+    Events.draw();
   },
   async reload() { const r = await Events.ask(Events.cam, Events.kind); Events.list = r.events; Events.more = r.more; Events.newest = D.events.newest; },
   draw() {

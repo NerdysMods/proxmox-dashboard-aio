@@ -87,6 +87,11 @@ function sections(tiles, cams, l) {
 
 let D = null, H = {}, node = "", drawn = "", misses = 0, timer = 0;
 const TABS = [["home", "Home"], ["events", "Events"], ["server", "Server"], ["storage", "Storage"], ["backups", "Backups"], ["settings", "Settings"]];
+// Tabs in the order picked in Settings. Ones added by a later version keep their usual spot
+function tabOrder(l) {
+  const o = TABS.filter(t => l.tabs.includes(t[0])).sort((a, b) => l.tabs.indexOf(a[0]) - l.tabs.indexOf(b[0]));
+  TABS.forEach((t, i) => { if (!o.includes(t)) o.splice(i ? o.indexOf(TABS[i - 1]) + 1 : 0, 0, t); }); return o;
+}
 const tab = () => { const h = location.hash.slice(1).split("/")[0]; return TABS.some(t => t[0] === h) ? h : "home"; };
 const ago = t => { const s = D.now - t; return s < 90 ? "just now" : dur(s) + " ago"; };
 const card = (label, value, sub, extra) => '<div class="card"><div class="lab">' + esc(label) + '</div><div class="val">' + value + "</div>" + (extra || "") + '<div class="sub">' + esc(sub) + "</div></div>";
@@ -287,7 +292,7 @@ function draw() {
   document.title = (D.problems.length ? "(" + D.problems.length + ") " : "") + D.title;
   $("header h1").textContent = D.title;
   $("footer").innerHTML = "Version " + esc(D.version) + ' \u00B7 <a href="https://github.com/NerdysMods/proxmox-dashboard-aio/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">What\'s new</a>';
-  const nav = TABS.filter(x => (x[0] !== "settings" || D.admin) && !LOOK.hide.includes(x[0]) && (x[0] !== "events" || D.events.on)).map(x => {
+  const nav = tabOrder(LOOK).filter(x => (x[0] !== "settings" || D.admin) && !LOOK.hide.includes(x[0]) && (x[0] !== "events" || D.events.on)).map(x => {
     const mine = D.problems.filter(p => p.tab === x[0] && x[0] !== "home");
     return '<a href="#' + (x[0] === "home" ? "" : x[0]) + '"' + (x[0] === t ? ' aria-current="page"' : "") + ">" + x[1] + (mine.length ? '<em class="' + (mine.some(p => p.level === "bad") ? "bad" : "") + '" title="' + plural(mine.length, "problem") + '">' + mine.length + "</em>" : "") + "</a>";
   }).join("");
@@ -297,7 +302,7 @@ function draw() {
   tick();
   const key = t + "|" + misses + "|" + location.hash + "|" + JSON.stringify([{ ...D.snap, t: !!D.snap.t }, D.problems, D.tiles, D.cameras, D.guests, D.limits, D.notes, D.look, D.events, Math.floor(D.now / 60)]);
   if (t === "settings") { if (!drawn.startsWith("settings")) { drawn = "settings"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Settings.open($("#main")); } return; }
-  if (t === "events") { if (drawn !== "events") { drawn = "events"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Events.open($("#main"), true); } else Events.tick(); return; }
+  if (t === "events") { if (drawn !== "events") { drawn = "events"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Events.open($("#main")); } else Events.tick(); return; }
   Events.tick();
   if (key !== drawn) {
     drawn = key;
@@ -332,7 +337,6 @@ document.addEventListener("click", e => {
   else if (t.dataset.wall !== undefined) Cameras.wall(D.cameras);
   else if (t.dataset.cam) Cameras.open(D.cameras, +t.dataset.cam);
   else if (t.dataset.event) Events.fromHome(t.dataset.event);
-  else if (t.getAttribute("href") === "#events" && drawn === "events") { e.preventDefault(); Events.watch(); } // already here: play the newest again
 });
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); if (D && !(tab() === "settings" && drawn.startsWith("settings"))) draw(); else if (D) Settings.jump(); });
 window.addEventListener("resize", () => { clearTimeout(window.rz); window.rz = setTimeout(() => D && drawCharts(), 200); });

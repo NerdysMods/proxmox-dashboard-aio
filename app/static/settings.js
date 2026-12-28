@@ -61,13 +61,14 @@ const Setup = {
 };
 
 // ---- Settings tab ----
+const DOTS = '<svg width="12" height="18" aria-hidden="true">' + [3, 9, 15].map(y => '<circle cx="3" cy="' + y + '" r="1.6"/><circle cx="9" cy="' + y + '" r="1.6"/>').join("") + "</svg>";
 const Settings = {
   s: null, root: null, trying: false,
   async open(root) {
     Settings.root = root; root.innerHTML = '<p class="wait">Loading</p>';
     try { Settings.s = await api("/api/settings"); } catch (e) { root.innerHTML = '<p class="wait">' + esc(e.message) + "</p>"; return; }
     if (tab() !== "settings") return;
-    const parts = [["proxmox", "Proxmox"], ["tiles", "Apps"], ["look", "Layout and colors"], ["guests", "Containers and VMs"], ["cameras", "Cameras"], ["alerts", "Phone alerts"], ["limits", "Warnings"], ["extras", "Internet speed and temperature"], ["general", "Name and password"]];
+    const parts = [["proxmox", "Proxmox"], ["tiles", "Apps"], ["tabs", "Tabs"], ["look", "Layout and colors"], ["guests", "Containers and VMs"], ["cameras", "Cameras"], ["alerts", "Phone alerts"], ["limits", "Warnings"], ["extras", "Internet speed and temperature"], ["general", "Name and password"]];
     root.innerHTML = '<div class="split"><div class="side">' + parts.map(p => '<a href="#settings/' + p[0] + '">' + p[1] + "</a>").join("") + '</div><div class="body">' + parts.map(p => '<section class="sect" id="s-' + p[0] + '"><h2>' + p[1] + '</h2><div class="card part"></div></section>').join("") + "</div></div>";
     parts.forEach(p => Settings[p[0]]($("#s-" + p[0] + " .part")));
     Settings.jump();
@@ -89,7 +90,7 @@ const Settings = {
 
   tiles(el) {
     const t = Settings.s.tiles, l = Settings.s.look, names = sections(t, Settings.s.cameras, l), name = id => { const g = D.snap.guests.find(x => x.id === id); return g ? g.name : ""; };
-    const free = D.snap.guests.filter(g => !t.some(x => x.guest === g.id)), dots = '<svg width="12" height="18" aria-hidden="true">' + [3, 9, 15].map(y => '<circle cx="3" cy="' + y + '" r="1.6"/><circle cx="9" cy="' + y + '" r="1.6"/>').join("") + "</svg>";
+    const free = D.snap.guests.filter(g => !t.some(x => x.guest === g.id)), dots = DOTS;
     el.innerHTML = '<div class="acts"><button type="button" class="btn main find">Find my apps</button> <button type="button" class="btn add">Add an app by hand</button></div><p class="err" role="alert"></p><div class="res"></div>' +
       (free.length && D.connected ? '<h3>Not on your dashboard yet</h3><div class="list">' + free.map(g => { const h = Settings.s.hints[g.id] || { name: g.name, icon: "" }; return '<div class="row">' + icon(h) + "<span><b>" + esc(h.name) + "</b><small>" + (g.type === "lxc" ? "Container " : "VM ") + g.id + ", " + esc(g.name) + '</small></span><button type="button" class="btn" data-link="' + g.id + '">Add</button></div>'; }).join("") + "</div>" : "") +
       (t.length ? '<h3>On your dashboard</h3><p class="sub">Drag the dots to move an app, also into another section. Click a section\'s name to rename it.</p>' : '<p class="sub">No apps yet.</p>') +
@@ -121,31 +122,32 @@ const Settings = {
       if (!same || $$(".sec .row", el).some((r, i) => +r.dataset.i !== i)) try { await Settings.save({ tiles: n, look: { ...l, order: names } }, "Moved"); } catch (e) { return fail(e); }
       Settings.redraw("tiles"); if (at >= 0) { const r = $('.sec .row[data-i="' + at + '"] .grab', el); if (r) r.focus(); }
     };
-    $$(".grab", el).forEach(h => {
-      const row = h.closest(".row"), lists = $$(".sec .list", el);
-      h.onpointerdown = e => {
-        if (e.button) return; e.preventDefault(); let y = e.clientY, grip = y - row.getBoundingClientRect().top, frame = 0, live = true; row.classList.add("moving");
-        const step = () => {
-          if (!live) return;
-          const edge = y < 70 ? -12 : y > innerHeight - 70 ? 12 : 0; if (edge) scrollBy(0, edge);
-          const box = lists.map(x => ({ x, r: x.getBoundingClientRect() })).sort((a, b) => Math.max(a.r.top - y, y - a.r.bottom, 0) - Math.max(b.r.top - y, y - b.r.bottom, 0))[0].x;
-          const next = [...box.children].find(c => { if (c === row) return false; const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
-          if (row.parentElement !== box || (next !== row.nextElementSibling && next !== row)) box.insertBefore(row, next);
-          row.style.transform = ""; row.style.transform = "translateY(" + (y - grip - row.getBoundingClientRect().top) + "px)";
-          frame = requestAnimationFrame(step);
-        };
-        const move = m => { if (m.pointerId === e.pointerId) y = m.clientY; }; frame = requestAnimationFrame(step);
-        const end = keep => { if (!live) return; live = false; cancelAnimationFrame(frame); removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", drop); row.classList.remove("moving"); row.style.transform = ""; if (keep) store(); else Settings.redraw("tiles"); };
-        const up = () => end(true), drop = () => end(false); // on the window, because the row itself moves around the page
-        addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", drop);
+    $$(".grab", el).forEach(h => { const row = h.closest(".row"); Settings.drag(h, row, $$(".sec .list", el), keys => store(keys && t[+row.dataset.i].id), () => Settings.redraw("tiles")); });
+  },
+  // Move a row by its dots, within a list or into another one. done(true) means it was moved with the arrow keys
+  drag(h, row, lists, done, cancel) {
+    h.onpointerdown = e => {
+      if (e.button) return; e.preventDefault(); let y = e.clientY, grip = y - row.getBoundingClientRect().top, frame = 0, live = true; row.classList.add("moving");
+      const step = () => {
+        if (!live) return;
+        const edge = y < 70 ? -12 : y > innerHeight - 70 ? 12 : 0; if (edge) scrollBy(0, edge);
+        const box = lists.map(x => ({ x, r: x.getBoundingClientRect() })).sort((a, b) => Math.max(a.r.top - y, y - a.r.bottom, 0) - Math.max(b.r.top - y, y - b.r.bottom, 0))[0].x;
+        const next = [...box.children].find(c => { if (c === row) return false; const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+        if (row.parentElement !== box || (next !== row.nextElementSibling && next !== row)) box.insertBefore(row, next);
+        row.style.transform = ""; row.style.transform = "translateY(" + (y - grip - row.getBoundingClientRect().top) + "px)";
+        frame = requestAnimationFrame(step);
       };
-      h.onkeydown = e => {
-        const up = e.key === "ArrowUp"; if (!up && e.key !== "ArrowDown") return; e.preventDefault();
-        const li = row.parentElement, k = lists.indexOf(li), sib = up ? row.previousElementSibling : row.nextElementSibling;
-        if (sib) li.insertBefore(row, up ? sib : sib.nextElementSibling); else if (lists[k + (up ? -1 : 1)]) { const to = lists[k + (up ? -1 : 1)]; to.insertBefore(row, up ? null : to.firstElementChild); } else return;
-        store(t[+row.dataset.i].id);
-      };
-    });
+      const move = m => { if (m.pointerId === e.pointerId) y = m.clientY; }; frame = requestAnimationFrame(step);
+      const end = keep => { if (!live) return; live = false; cancelAnimationFrame(frame); removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", drop); row.classList.remove("moving"); row.style.transform = ""; if (keep) done(); else cancel(); };
+      const up = () => end(true), drop = () => end(false); // on the window, because the row itself moves around the page
+      addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", drop);
+    };
+    h.onkeydown = e => {
+      const up = e.key === "ArrowUp"; if (!up && e.key !== "ArrowDown") return; e.preventDefault();
+      const li = row.parentElement, k = lists.indexOf(li), sib = up ? row.previousElementSibling : row.nextElementSibling;
+      if (sib) li.insertBefore(row, up ? sib : sib.nextElementSibling); else if (lists[k + (up ? -1 : 1)]) { const to = lists[k + (up ? -1 : 1)]; to.insertBefore(row, up ? null : to.firstElementChild); } else return;
+      done(true);
+    };
   },
   edit(x, i) {
     const m = document.createElement("div"); m.className = "modal"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-label", i < 0 ? "Add an app" : "Edit app");
@@ -180,13 +182,24 @@ const Settings = {
     document.body.appendChild(m); preview(); (x.name ? $(x.url ? "[name=name]" : "#eu", f) : $("#eu", f)).focus();
   },
 
+  tabs(el) {
+    const l = Settings.s.look, list = tabOrder(l).filter(t => t[0] !== "events" || D.events.on);
+    el.innerHTML = '<p class="sub">The bar at the top of the dashboard. Drag the dots to change the order, and untick a tab to hide it. Changes save by themselves.</p><div class="list tabs">' + list.map(t => '<div class="row" data-tab="' + t[0] + '"><button type="button" class="grab" title="Drag to move" aria-label="Move ' + t[1] + '. Drag, or press the up and down arrow keys">' + DOTS + "</button>" +
+      (t[0] === "home" || t[0] === "settings" ? "<span>" + t[1] + "<small>Always shown</small></span>" : "<span>" + tick_(t[1], "tab-" + t[0], !l.hide.includes(t[0])) + "</span>") + "</div>").join("") + '</div><p class="err" role="alert"></p><button type="button" class="btn usual">Back to the usual order</button>';
+    const box = $(".tabs", el), store = async look_ => { try { await Settings.save({ look: { ...Settings.s.look, ...look_ } }); } catch (e) { toast(e.message, true); } Settings.redraw("tabs"); };
+    const read = () => { const o = $$("[data-tab]", el).map(r => r.dataset.tab), usual = TABS.map(t => t[0]).filter(t => o.includes(t)); // the Events tab isn't in the list until it's turned on
+      return { tabs: o.join() === usual.join() ? [] : o, hide: ["events", "server", "storage", "backups"].filter(t => { const i = $('[name="tab-' + t + '"]', el); return i ? !i.checked : l.hide.includes(t); }) }; };
+    box.onchange = async e => { const n = e.target.name; await store(read()); $('[name="' + n + '"]', el).focus(); };
+    $$(".grab", box).forEach(h => { const row = h.closest(".row"), id = row.dataset.tab; Settings.drag(h, row, [box], async keys => { await store(read()); if (keys) $('[data-tab="' + id + '"] .grab', el).focus(); }, () => Settings.redraw("tabs")); });
+    $(".usual", el).onclick = () => store({ tabs: [], hide: [] });
+  },
   look(el) {
     const themes = [["Slate", "#1e293b", "#338ced"], ["Black", "#0b0d10", "#3b9cff"], ["Graphite", "#26282c", "#2fa8a0"], ["Midnight", "#101a36", "#7c8cff"], ["Forest", "#14251d", "#2fb59a"], ["Plum", "#281d36", "#c084fc"], ["Coffee", "#2a211b", "#d98a5b"], ["Light", "#e9eef5", "#1f6fd0"], ["Sand", "#efe7da", "#22727a"]];
     const l = Settings.s.look, seg = (label, n, o) => "<fieldset><legend>" + label + '</legend><div class="seg">' + o.map(x => '<label><input type="radio" name="' + n + '" value="' + x[0] + '"' + (l[n] === x[0] ? " checked" : "") + "><span>" + x[1] + "</span></label>").join("") + "</div></fieldset>";
     el.innerHTML = '<form><p class="sub">Changes show right away and save by themselves.</p><h3>Colors</h3><div class="themes">' + themes.map((t, i) => '<button type="button" class="theme" data-t="' + i + '" aria-pressed="' + (t[1] === l.bg && t[2] === l.accent) + '"><i style="background:' + t[1] + '"><u style="background:' + palette({ bg: t[1], accent: t[2] }).accent + '"></u><u style="background:' + palette({ bg: t[1], accent: t[2] }).vars["--dim"] + '"></u></i><span>' + t[0] + "</span></button>").join("") + '</div><div class="own"><label><input type="color" name="bg" value="' + l.bg + '">Background</label><label><input type="color" name="accent" value="' + l.accent + '">Highlights</label></div><p class="sub">Pick any two colors. Text adjusts so it stays readable. Red, yellow and green also mean warnings here, so another highlight color works best.</p>' +
       seg("Tile size", "size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]]) + seg("Page width", "width", [["normal", "Normal"], ["wide", "Wide"], ["full", "Full screen"]]) +
-      "<fieldset><legend>Show on Home</legend>" + tick_("CPU and memory on each app", "stats", l.stats) + tick_("Descriptions under app names", "desc", l.desc) + tick_("A row of server numbers", "strip", l.strip) + (D.events.on ? tick_("The latest camera events", "events", l.events) : "") + "</fieldset><fieldset><legend>Tabs</legend>" + (D.events.on ? [["events", "Events"]] : []).concat([["server", "Server"], ["storage", "Storage"], ["backups", "Backups"]]).map(t => tick_(t[1], "tab-" + t[0], !l.hide.includes(t[0]))).join("") + '</fieldset><p class="sub">To change the order of apps and sections, go to <a href="#settings/tiles">Apps</a>.</p><p class="err" role="alert"></p><button type="button" class="btn reset">Back to the original look</button></form>';
-    const f = $("form", el), read = () => ({ ...Settings.s.look, bg: f.bg.value, accent: f.accent.value, size: f.size.value, width: f.width.value, stats: f.stats.checked, desc: f.desc.checked, strip: f.strip.checked, events: f.events ? f.events.checked : l.events, hide: ["events", "server", "storage", "backups"].filter(t => f["tab-" + t] ? !f["tab-" + t].checked : l.hide.includes(t)) });
+      "<fieldset><legend>Show on Home</legend>" + tick_("CPU and memory on each app", "stats", l.stats) + tick_("Descriptions under app names", "desc", l.desc) + tick_("A row of server numbers", "strip", l.strip) + (D.events.on ? tick_("The latest camera events", "events", l.events) : "") + '</fieldset><p class="sub">To move things around, go to <a href="#settings/tiles">Apps</a> for the Home page or <a href="#settings/tabs">Tabs</a> for the bar at the top.</p><p class="err" role="alert"></p><button type="button" class="btn reset">Back to the original look</button></form>';
+    const f = $("form", el), read = () => ({ ...Settings.s.look, bg: f.bg.value, accent: f.accent.value, size: f.size.value, width: f.width.value, stats: f.stats.checked, desc: f.desc.checked, strip: f.strip.checked, events: f.events ? f.events.checked : l.events });
     const save = async (n, again) => { // one at a time, and the newest wins
       if (n.strip && !Settings.s.look.strip) n.order = ["*server"].concat(sections(Settings.s.tiles, Settings.s.cameras, Settings.s.look));
       look(n); const me = Settings.trying = {};
@@ -197,7 +210,7 @@ const Settings = {
     $$("[type=color]", f).forEach(c => { c.oninput = () => { Settings.trying = Settings.trying || {}; look(read()); }; });
     f.onchange = () => save(read()); f.onsubmit = e => e.preventDefault();
     $$(".theme", f).forEach(b => { b.onclick = () => { const t = themes[+b.dataset.t]; f.bg.value = t[1]; f.accent.value = t[2]; save(read()); }; });
-    $(".reset", f).onclick = () => save({ ...Settings.s.look, bg: "#1e293b", accent: "#338ced", size: "m", width: "normal", stats: true, desc: true, strip: false, events: true, hide: [] }, true);
+    $(".reset", f).onclick = () => save({ ...Settings.s.look, bg: "#1e293b", accent: "#338ced", size: "m", width: "normal", stats: true, desc: true, strip: false, events: true }, true);
   },
 
   guests(el) {
