@@ -319,6 +319,9 @@ class SettingsPage(Base):
         s, r = self.ask("POST", "/api/settings", {"look": {**l, "bg": "#EFE7DA", "size": "l", "hide": ["storage", "home"], "order": ["*cameras", "Media", "Media", 5], "junk": 1}})
         self.assertEqual((s, r["look"]["bg"], r["look"]["hide"], r["look"]["order"]), (200, "#efe7da", ["storage"], ["*cameras", "Media"]))
         self.assertNotIn("junk", r["look"])
+        for tabs, want in ((["server", "events", "server", "nope", 3], ["server", "events"]), ("server", []), (None, [])):
+            self.assertEqual(self.ask("POST", "/api/settings", {"look": {**l, "tabs": tabs}})[1]["look"]["tabs"], want)
+        self.ask("POST", "/api/settings", {"look": r["look"]})
         self.assertEqual(self.ask("GET", "/api/state", cookie="")[1]["look"], r["look"])  # the sign-in page uses it too
         self.assertEqual(self.ask("POST", "/api/settings", {"tiles": [{"name": "X", "group": "*cameras"}]})[1]["tiles"][0]["group"], "cameras")
 
