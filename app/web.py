@@ -116,6 +116,8 @@ def clean_look(v):
         out[k] = v[k]
     out.update({k: v.get(k) is True for k in ("stats", "desc", "strip")}, events=v.get("events") is not False)
     out["hide"] = [t for t in ("events", "server", "storage", "backups") if t in (v.get("hide") or [])]
+    tabs = v.get("tabs") or []
+    out["tabs"] = list(dict.fromkeys(t for t in tabs if t in ("home", "events", "server", "storage", "backups", "settings"))) if isinstance(tabs, list) else []
     order = v.get("order") or []
     if not isinstance(order, list) or len(order) > 200:
         raise Bad("That order doesn't look right")

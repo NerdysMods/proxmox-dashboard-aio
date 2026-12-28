@@ -15,8 +15,8 @@ DEFAULTS = {
     "wan": {"vmid": "", "dev": ""},
     "alerts": {"url": "", "token": ""},
     "sensor_key": "",
-    # colors, layout and what to show. order: section names from top to bottom, plus *cameras, *events and *server
-    "look": {"bg": "#1e293b", "accent": "#338ced", "size": "m", "width": "normal", "stats": True, "desc": True, "strip": False, "events": True, "hide": [], "order": []},
+    # colors, layout and what to show. tabs: their order, if it was changed. order: section names from top to bottom, plus *cameras, *events and *server
+    "look": {"bg": "#1e293b", "accent": "#338ced", "size": "m", "width": "normal", "stats": True, "desc": True, "strip": False, "events": True, "hide": [], "tabs": [], "order": []},
 }
 
 
