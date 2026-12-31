@@ -141,6 +141,7 @@ docker compose run --rm -e DEMO=1 -p 8089:8080 --no-deps dashboard
 - It only ever **reads** from Proxmox. The setup commands use Proxmox's own read-only role, and you get a warning if you paste a key that can do more.
 - With a self-signed certificate, it remembers the exact one it saw during setup and won't send the key to anything else.
 - You need the password to see anything. You can let your home network look without it in Settings.
+- When you sign in, you pick how long that device stays signed in. **Sign out everywhere** in Settings, under Name and password, signs out every browser at once, for example if you lose a phone.
 - Your Proxmox key and camera passwords are saved in the `data` volume, and the web page never shows them again.
 - The page itself is plain HTTP, meant for your home network. **Don't open it to the internet.** To reach it from outside, use a VPN like Tailscale or WireGuard.
 - App icons load from the [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) project through jsDelivr. Without internet you get letters instead.

@@ -2,6 +2,14 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.3.2 (December 31, 2026)
+
+- **Remember me** on the sign-in page: until you close the browser, 1 day, 1 week, 30 days, or unlimited on that device.
+- **Sign out** is now also in Settings, under Name and password. If other browsers are signed in, **Sign out everywhere** signs them all out.
+- Signing out also closes any camera pop-up and stops its video.
+
+Browsers that are already signed in stay signed in.
+
 ## 0.3.1 (December 27, 2026)
 
 - New **Tabs** section in Settings: drag the tabs at the top into any order, or hide the ones you don't use.
