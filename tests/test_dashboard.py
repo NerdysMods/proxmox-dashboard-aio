@@ -1,4 +1,4 @@
-import http.client, json, os, tempfile, threading, time, unittest
+import http.client, http.server, json, os, tempfile, threading, time, unittest
 
 TMP = tempfile.mkdtemp()
 os.environ["DATA_DIR"] = TMP
@@ -387,9 +387,9 @@ class SettingsPage(Base):
         self.ready()
         self.assertEqual(self.ask("POST", "/api/look", {"url": "http://192.0.2.9"}, cookie="")[0], 401)
         self.assertEqual(self.ask("POST", "/api/look", {"url": "file:///etc/passwd"})[0], 400)
-        self.assertEqual(self.ask("POST", "/api/look", {"url": "127.0.0.1:9"})[1], {"up": False, "url": "http://127.0.0.1:9", "app": None})
+        self.assertEqual(self.ask("POST", "/api/look", {"url": "127.0.0.1:9"})[1], {"up": False, "url": "http://127.0.0.1:9", "app": None, "guest": ""})
         port = self.srv.server_address[1]
-        self.assertEqual(self.ask("POST", "/api/look", {"url": "127.0.0.1:%d/healthz" % port})[1], {"up": True, "url": "http://127.0.0.1:%d/healthz" % port, "app": None})
+        self.assertEqual(self.ask("POST", "/api/look", {"url": "127.0.0.1:%d/healthz" % port})[1], {"up": True, "url": "http://127.0.0.1:%d/healthz" % port, "app": None, "guest": ""})
 
     def test_camera_passwords_stay_on_the_server(self):
         self.ready()
@@ -518,7 +518,7 @@ class DemoMode(Base):
         self.app.demo = True
         self.assertEqual(self.ask("GET", "/api/settings")[0], 200)
         self.assertTrue(self.ask("GET", "/api/data")[1]["admin"])
-        for p in ("setup", "login", "settings", "password", "connect", "disconnect", "discover", "look", "alerts/test"):
+        for p in ("setup", "login", "settings", "password", "connect", "disconnect", "discover", "look", "look-in", "alerts/test"):
             self.assertEqual(self.ask("POST", "/api/" + p, {"password": "correct horse", "title": "x", "url": "http://a"})[0], 403, p)
         self.assertEqual(self.config.get()["title"], "Homelab")
 
@@ -535,11 +535,100 @@ class Apps(unittest.TestCase):
     def test_every_app_is_well_formed(self):
         import re
         for a in tiles.APPS:
-            self.assertRegex(a[1], r"^[a-z0-9.-]+$")
+            self.assertRegex(a[1], r"^([a-z0-9.-]+|https://cdn\.jsdelivr\.net/gh/[\w./@-]+)$")
             self.assertTrue(re.search(a[6], a[0], re.I), a[0])
         for q in tiles.QUIET:
             self.assertRegex(q[1], r"^[a-z0-9.-]+$")
             self.assertEqual(tiles.hint(q[0])["name"], q[0])
+
+
+class NewApps(Base):
+    """A container turns up in Proxmox and isn't on the dashboard yet."""
+
+    def setUp(self):
+        super().setUp()
+        self.was = tiles.guest_ips, tiles.MORE
+        self.page = b"<title>Streamer TV</title>"
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(outer.page)
+
+            def log_message(self, *a):
+                pass
+        self.web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.port = self.web.server_address[1]
+        self.ips = {"100": ["127.0.0.1"]}
+        tiles.guest_ips, tiles.MORE = lambda pve, g: self.ips.get(g["id"], []), [self.port]
+        self.ready()
+        self.find = self.app.finder
+        self.url = "http://127.0.0.1:%d" % self.port
+
+    def tearDown(self):
+        tiles.guest_ips, tiles.MORE = self.was
+        self.web.shutdown()
+        self.web.server_close()
+        super().tearDown()
+
+    def new(self):
+        return {n["guest"]: n for n in self.ask("GET", "/api/data")[1]["new"]}
+
+    def test_asks_with_everything_filled_in(self):
+        self.assertEqual(self.new(), {})
+        self.find.step()
+        n = self.new()
+        self.assertEqual(set(n), {"100"})  # 101 has no page (yet), 103 is off, 900 is a template
+        self.assertEqual((n["100"]["name"], n["100"]["url"], n["100"]["in"], n["100"]["group"]), ("Streamer TV", self.url, "media", "Media"))
+        s, _ = self.ask("POST", "/api/settings", {"tiles": [{"name": "TV", "url": self.url, "guest": "100"}]})
+        self.assertEqual(s, 200)
+        self.assertNotIn("100", self.new())
+
+    def test_no_page_is_mentioned_after_a_while(self):
+        for i in range(4):
+            for s in self.find.seen.values():
+                s["at"] = 0
+            self.assertNotIn("101", self.new())
+            self.find.step()
+        self.assertEqual((self.new()["101"]["name"], self.new()["101"]["url"]), ("photos", ""))
+
+    def test_no_thanks_and_removed_ones_stay_away(self):
+        self.find.step()
+        self.ask("POST", "/api/settings", {"skip": ["100", "555", 7]})
+        self.assertEqual(self.config.get()["skipped"], {"100": "media"})
+        self.assertEqual(self.new(), {})
+        self.config.update(skipped={"100": "an older one with that number"})
+        self.assertIn("100", self.new())
+        self.ask("POST", "/api/settings", {"tiles": [{"name": "TV", "url": "http://x", "guest": "100"}]})
+        self.ask("POST", "/api/settings", {"tiles": []})
+        self.assertEqual(self.new(), {})
+
+    def test_a_tile_with_that_address_counts(self):
+        self.find.step()
+        self.ask("POST", "/api/settings", {"tiles": [{"name": "TV", "url": self.url}]})
+        self.assertEqual(self.new(), {})
+
+    def test_only_for_signed_in_people(self):
+        self.find.step()
+        self.config.update(open_view=True)
+        self.assertEqual(self.ask("GET", "/api/data", cookie="")[1]["new"], [])
+        self.assertEqual(self.ask("POST", "/api/look-in", {"guest": "100"}, cookie="")[0], 401)
+
+    def test_the_form_fills_itself(self):
+        self.assertEqual(self.ask("POST", "/api/look-in", {"guest": "100"})[1]["url"], self.url)
+        self.assertEqual(self.ask("POST", "/api/look-in", {"guest": "103"})[1], {"url": ""})
+        r = self.ask("POST", "/api/look", {"url": self.url})[1]
+        self.assertEqual((r["app"]["name"], r["guest"]), ("Streamer TV", "100"))
+        self.page = b"<title>My  own thing</title>"
+        self.assertEqual(self.ask("POST", "/api/look-in", {"guest": "100"})[1]["name"], "My own thing")
+
+    def test_a_broken_proxmox_doesnt_make_things_new(self):
+        self.col.snap = {**self.col.snap, "error": {"kind": "x", "text": "x"}}
+        self.find.step()
+        self.assertEqual(self.new(), {})
 
 
 if __name__ == "__main__":
