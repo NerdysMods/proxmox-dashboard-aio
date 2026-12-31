@@ -84,8 +84,12 @@ The pictures above use made-up numbers. These are from my real server, using the
 
 Everyone's setup is different. Anything it couldn't fully find is listed for you, usually with the name and icon already filled in:
 
+- **New app found** shows up by itself when you add a container or VM in Proxmox. It looks for a web page in there first, so when you press **Add it**, the form is already filled in.
+
+<img src="docs/new-app.png" width="640" alt="The dashboard found a new app and asks if you'd like to add it">
+
 - **Find my apps** shows the containers and VMs where it found no page. Tick the ones you want. If one has a page, type its address.
-- **Add an app by hand** works for anything with a web address, even if it isn't in Proxmox. Paste the address and press **Check it**, and it fills in the rest if it knows the app.
+- **Add an app by hand** works for anything with a web address, even if it isn't in Proxmox. Type the address, and it fills in the rest if it knows the app. Or pick the container under **Runs in**, and it finds the address.
 - **Runs in** links an app to its container or VM, so its CPU and memory show on the tile.
 - **Containers and VMs** lets you turn off warnings for ones you switch off or don't back up on purpose.
 - **Warnings** changes when you get warned, for example for a drive that is meant to run nearly full.

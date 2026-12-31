@@ -2,6 +2,16 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.4.0 (December 31, 2026)
+
+**New**
+- **New app found.** When you add a container or VM in Proxmox, your dashboard notices within a minute or so and asks if you'd like to add it. **Add it** opens the form with everything already filled in: address, name, icon, description, section and which container it runs in. **No thanks** hides it for good.
+- **Adding an app by hand does more for you.** Pick a container and it finds the page. Type an address and it works out the app and the container by itself, without pressing Check it.
+- New apps go into the section where similar apps already are, instead of the first one in the list.
+- Knows [Streamer TV](https://github.com/NerdysMods/streamer-tv).
+
+If you've removed an app from your dashboard, it won't ask about that one again.
+
 ## 0.3.2 (December 31, 2026)
 
 - **Remember me** on the sign-in page: until you close the browser, 1 day, 1 week, 30 days, or unlimited on that device.
