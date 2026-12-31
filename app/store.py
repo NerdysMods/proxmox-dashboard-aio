@@ -10,6 +10,7 @@ DEFAULTS = {
     "pve": {"url": "", "token": "", "secret": "", "fingerprint": ""},
     "tiles": [],               # {id, name, url, icon, desc, group, check, guest}
     "cameras": [],             # {id, name, src}
+    "skipped": {},             # vmid -> name of containers and VMs somebody doesn't want on the dashboard, so they aren't called new
     "guests": {},              # vmid -> {"off_ok": bool, "no_backup_ok": bool}
     "limits": {"storage": 80, "backup_days": 8, "temp": 80, "storages": {}},
     "wan": {"vmid": "", "dev": ""},

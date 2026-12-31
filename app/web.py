@@ -1,5 +1,6 @@
 """The web server: pages, sign-in, settings and live numbers. Plain Python, no extra packages."""
 import hmac, json, os, re, socket, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -133,6 +134,7 @@ class App:
         self.config, self.collector, self.checker, self.cams, self.sessions = config, collector, checker, cams, sessions
         self.alerts = alerts.Alerts(config, lambda: (self.problems(), bool(collector.snap["error"]) or not collector.snap["t"]))
         self.finding = threading.Lock()
+        self.finder = tiles.Finder(config, collector)
         self.files = {}
         for f in os.listdir(STATIC):
             with open(os.path.join(STATIC, f), "rb") as h:
@@ -148,7 +150,7 @@ class App:
         return {"now": time.time(), "version": __version__, "title": cfg["title"], "admin": admin, "demo": self.demo, "connected": bool(cfg["pve"]["secret"]), "snap": s,
                 "problems": self.problems(), "tiles": self.checker.view(cfg["tiles"]), "cameras": [{"id": c["id"], "name": c["name"]} for c in cfg["cameras"]],
                 "guests": cfg["guests"], "limits": cfg["limits"], "alerts": bool(cfg["alerts"]["url"]), "notes": notes, "look": cfg["look"],
-                "events": self.events.view(cfg["cameras"])}
+                "events": self.events.view(cfg["cameras"]), "new": self.finder.view() if admin else []}
 
     def settings(self):
         c = self.config.get()
@@ -170,6 +172,9 @@ class App:
                 new[k] = clean_cameras(v, c["cameras"])
             elif k == "guests":
                 new[k] = clean_guests(v)
+            elif k == "skip":  # "No thanks" for these
+                names = {g["id"]: g["name"] for g in self.collector.snap["guests"]}
+                new["skipped"] = {**c["skipped"], **{i: names[i] for i in (v if isinstance(v, list) else []) if isinstance(i, str) and i in names}}
             elif k == "limits":
                 new[k] = clean_limits(v)
             elif k == "look":
@@ -189,6 +194,10 @@ class App:
                 new[k] = {"url": url, "token": "" if not url or v.get("clear_token") else tok or c["alerts"]["token"]}
             else:
                 raise Bad("Unknown setting: %s" % str(k)[:30])
+        if "tiles" in new:  # somebody who takes a tile away doesn't want to hear it's new
+            names = {g["id"]: g["name"] for g in self.collector.snap["guests"]}
+            gone = {t["guest"] for t in c["tiles"]} - {t["guest"] for t in new["tiles"]}
+            new["skipped"] = {**new.get("skipped", c["skipped"]), **{i: names[i] for i in gone if i in names}}
         self.config.update(**new)
         if "tiles" in new:
             self.checker.wake.set()
@@ -226,6 +235,24 @@ class App:
             return tiles.discover(Pve(p["url"], p["token"], p["secret"], p["fingerprint"]), self.collector.snap["guests"], c["tiles"])
         finally:
             self.finding.release()
+
+    def look_in(self, gid):
+        """Somebody picked a container in the form: find its page and what it is."""
+        g = next((g for g in self.collector.snap["guests"] if g["id"] == gid), None)
+        if not g or g["status"] != "running":
+            return {"url": ""}
+        p = self.config.get()["pve"]
+        return tiles.look_in(Pve(p["url"], p["token"], p["secret"], p["fingerprint"]), g)[1]
+
+    def whose(self, url):
+        """Which container or VM has this address?"""
+        host, p = urlsplit(url).hostname, self.config.get()["pve"]
+        running = [g for g in self.collector.snap["guests"] if g["status"] == "running"]
+        if not p["secret"] or not running or not re.fullmatch(r"[\d.]+", host or ""):
+            return ""
+        pve = Pve(p["url"], p["token"], p["secret"], p["fingerprint"])
+        with ThreadPoolExecutor(8) as pool:
+            return next((g["id"] for g, ips in zip(running, pool.map(lambda g: tiles.guest_ips(pve, g), running)) if host in ips), "")
 
     def sensors(self, b):
         node = text(b.get("node"), 60, "node", True)
@@ -424,7 +451,10 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/discover":
                 return self.reply(200, a.discover())
             if p == "/api/look":
-                return self.reply(200, tiles.look_at(web_address(b.get("url"), "web address", True)))
+                url = web_address(b.get("url"), "web address", True)
+                return self.reply(200, {**tiles.look_at(url), "guest": a.whose(url)})
+            if p == "/api/look-in":
+                return self.reply(200, a.look_in(str(b.get("guest"))[:12]))
             if p == "/api/alerts/test":
                 c = a.config.get()
                 if not c["alerts"]["url"]:

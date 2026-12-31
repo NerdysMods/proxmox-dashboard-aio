@@ -1,8 +1,8 @@
 """Tiles: are their pages up, and which apps can we find by ourselves?"""
-import http.client, re, socket, ssl, threading, uuid, warnings
+import http.client, re, socket, ssl, threading, time, uuid, warnings
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlsplit
-from .pve import PveError
+from .pve import Pve, PveError
 
 # name, icon (dashboard-icons), ports, path, group, description, words in the page that prove it
 APPS = [
@@ -12,6 +12,7 @@ APPS = [
     ("Jellyfin", "jellyfin", [8096], "/", "Media", "Movies and TV", r"jellyfin"),
     ("Emby", "emby", [8096], "/", "Media", "Movies and TV", r"\bemby\b"),
     ("Immich", "immich", [2283], "/", "Media", "Photos and videos", r"immich"),
+    ("Streamer TV", "https://cdn.jsdelivr.net/gh/NerdysMods/streamer-tv@main/app/static/icon.svg", [8090, 80], "/", "Media", "Streamers as TV channels in Plex", r"streamer[ -]?tv"),
     ("Navidrome", "navidrome", [4533], "/", "Media", "Music", r"navidrome"),
     ("Audiobookshelf", "audiobookshelf", [13378, 80], "/", "Media", "Audiobooks", r"audiobookshelf"),
     ("Kavita", "kavita", [5000], "/", "Media", "Books and comics", r"kavita"),
@@ -74,6 +75,8 @@ QUIET = [
 ]
 TLS_PORTS = {443, 8443, 9443, 8007, 8971}
 PORTS = sorted({p for a in APPS for p in a[2]})
+MORE = sorted({*PORTS, 82, 88, 888, 1080, 1337, 3002, 3030, 3333, 4000, 4040, 4200, 4443, 5001, 5010, 5080, 5173, 5600, 5800, 6060, 6080, 6880, 7000, 7070, 7474, 8001, 8008, 8010, 8060, 8081, 8082, 8084, 8085, 8086, 8088,
+               8089, 8091, 8100, 8111, 8118, 8123, 8180, 8200, 8222, 8280, 8300, 8333, 8400, 8500, 8501, 8585, 8686, 8765, 8800, 8880, 8888, 8899, 9001, 9002, 9010, 9099, 9100, 9200, 9999, 10000, 13000, 18080})  # when looking at just one
 
 
 def loose(old=False):
@@ -241,6 +244,74 @@ def hint(name):
     return {"name": q[0], "icon": q[1], "group": q[2], "desc": q[3]} if q else None
 
 
+def look_in(pve, g):
+    """Find the page of one container or VM. Returns (its addresses, what to fill in)."""
+    ips = guest_ips(pve, g)
+    pages = []
+    if ips:
+        with ThreadPoolExecutor(32) as pool:
+            jobs = [(ip, p, pool.submit(is_open, ip, p)) for ip in ips[:3] for p in MORE]
+            for j in [pool.submit(look, ip, p) for ip, p, j in jobs if j.result()]:
+                base, app, title = j.result()
+                if base:
+                    pages.append((base, app, title))
+    usual = lambda base: urlsplit(base).port is None  # no port number to type
+    pages.sort(key=lambda x: (x[1] is None, not usual(x[0]), not x[0].startswith("https"), not x[2]))
+    base, app, title = pages[0] if pages else ("", None, "")
+    h = card(app) if app else hint(g["name"]) or {"name": title[:40] or g["name"], "icon": "", "group": "", "desc": ""}
+    return ips, {**h, "url": base + (app[3] if app and app[3] != "/" else ""), "guest": g["id"]}
+
+
+class Finder(threading.Thread):
+    """Notices containers and VMs that aren't on the dashboard yet, and looks once in a while what's in them."""
+    WAITS = (0, 60, 120, 300)  # a new app often needs a few minutes before its page works
+
+    def __init__(self, config, collector):
+        super().__init__(daemon=True)
+        self.config, self.collector, self.seen = config, collector, {}
+
+    def run(self):
+        while True:
+            try:
+                self.step()
+            except Exception as e:
+                print("new apps:", repr(e)[:200], flush=True)
+            time.sleep(10)
+
+    def left(self, c=None, but=False):
+        """Running containers and VMs without a tile. but=True leaves out ones somebody said no to."""
+        c = c or self.config.get()
+        linked, no = {t.get("guest") for t in c["tiles"]}, c["skipped"] if but else {}
+        return [g for g in self.collector.snap["guests"] if g["status"] == "running" and g["id"] not in linked and no.get(g["id"]) != g["name"]]
+
+    def step(self):
+        c = self.config.get()
+        if not c["pve"]["secret"] or self.collector.snap["error"]:
+            return
+        left = self.left(c, True)
+        names = {(g["id"], g["name"]) for g in left}
+        self.seen = {k: v for k, v in self.seen.items() if k in names}
+        for g in left:
+            s = self.seen.setdefault((g["id"], g["name"]), {"tries": 0, "at": 0, "ips": [], "card": None})
+            if s["card"] and s["card"]["url"] or time.time() < s["at"]:
+                continue
+            p = c["pve"]
+            s["ips"], s["card"] = look_in(Pve(p["url"], p["token"], p["secret"], p["fingerprint"]), g)
+            s["tries"] += 1
+            s["at"] = time.time() + (self.WAITS[s["tries"]] if s["tries"] < len(self.WAITS) else 3600)
+
+    def view(self):
+        """What to ask about. One without a page is only mentioned after a few tries, and never if a tile already points at it."""
+        c = self.config.get()
+        hosts = {urlsplit(t["url"]).hostname for t in c["tiles"] if t["url"]}
+        out = []
+        for g in self.left(c, True):
+            s = self.seen.get((g["id"], g["name"]))
+            if s and s["card"] and not hosts & set(s["ips"]) and (s["card"]["url"] or s["tries"] >= len(self.WAITS)):
+                out.append({**s["card"], "in": g["name"], "type": g["type"]})
+        return out
+
+
 def gateways(pve, nodes):
     out = []
     for n in nodes:
@@ -252,7 +323,7 @@ def gateways(pve, nodes):
 
 
 def discover(pve, guests, tiles):
-    """Look at every running container and VM for apps we know. Only runs when somebody presses the button."""
+    """Look at every running container and VM for apps we know. Only runs when somebody presses the button. (Finder below looks at new ones by itself.)"""
     running = [g for g in guests if g["status"] == "running"]
     have = {(urlsplit(t["url"]).hostname, urlsplit(t["url"]).port or (443 if t["url"].startswith("https") else 80)) for t in tiles if t["url"]}
     linked = {t.get("guest") for t in tiles}

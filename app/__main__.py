@@ -20,6 +20,7 @@ def main():
         demo.settings(config.d)
         app = web.App(config, demo.Demo(), demo.DemoChecker(), cameras.Sync(config), auth.Sessions(), demo.DemoEvents())
         app.demo = True
+        app.finder.view = lambda: demo.NEW
     else:
         config = store.Config()
         parts = collect.Collector(config), tiles.Checker(config), cameras.Sync(config)
@@ -29,6 +30,7 @@ def main():
         evs.start()
         app = web.App(config, *parts, auth.Sessions(), evs)
         app.alerts.start()
+        app.finder.start()
     port = int(os.environ.get("PORT", "8080"))
     print("proxmox-dashboard-aio is ready on port %d" % port, flush=True)
     web.Server(("0.0.0.0", port), app).serve_forever()
