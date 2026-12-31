@@ -64,7 +64,7 @@ class SignIn(Base):
     def test_nothing_is_visible_before_signing_in(self):
         self.assertEqual(self.ask("GET", "/api/data")[0], 401)
         self.ask("POST", "/api/setup", {"password": "correct horse"})
-        for p in ("/api/data", "/api/settings", "/api/history?node=pve1", "/cams/stream.html", "/cams/api/ws?src=x"):
+        for p in ("/api/data", "/api/settings", "/api/devices", "/api/history?node=pve1", "/cams/stream.html", "/cams/api/ws?src=x"):
             self.assertEqual(self.ask("GET", p, cookie="")[0], 401, p)
         for p in ("/api/settings", "/api/connect", "/api/disconnect", "/api/discover", "/api/password", "/api/alerts/test", "/api/logout"):
             self.assertEqual(self.ask("POST", p, cookie="")[0], 401, p)
@@ -93,6 +93,60 @@ class SignIn(Base):
         self.assertEqual(self.ask("POST", "/api/password", {"old": "correct horse", "password": "battery staple"})[0], 200)
         self.assertEqual(self.ask("GET", "/api/settings", cookie=old)[0], 401)
         self.assertEqual(self.ask("GET", "/api/settings")[0], 200)
+
+    def test_remember_me_choices(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        for keep, days, age in (("close", 1, None), ("day", 1, 86400), ("week", 7, 604800), ("month", 30, 2592000), ("always", 400, 34560000), ("nonsense", 30, 2592000), (["x"], 30, 2592000)):
+            self.assertEqual(self.ask("POST", "/api/login", {"password": "correct horse", "keep": keep}, cookie="")[0], 200)
+            c = self.head["Set-Cookie"]
+            self.assertIn("HttpOnly", c)
+            self.assertEqual("Max-Age=%s;" % age in c, age is not None, c)
+            self.assertEqual("Max-Age" in c, age is not None)
+            d = self.ask("GET", "/api/devices")[1]
+            self.assertAlmostEqual(d["until"], time.time() + days * 86400, delta=20)
+            me = self.app.sessions.s[self.app.sessions._key(self.cookie[5:])]
+            me["until"] = time.time() - 1  # the server ends it too, whatever the browser does
+            self.assertEqual(self.ask("GET", "/api/data")[0], 401)
+
+    def test_only_unlimited_starts_over_when_used(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        for keep, renews in (("month", False), ("day", False), ("always", True)):
+            self.ask("POST", "/api/login", {"password": "correct horse", "keep": keep}, cookie="")
+            me = self.app.sessions.s[self.app.sessions._key(self.cookie[5:])]
+            self.ask("GET", "/api/state")
+            self.assertIsNone(self.head["Set-Cookie"])  # just signed in, nothing to do yet
+            me["until"] = was = time.time() + 3600
+            self.ask("GET", "/api/data")
+            self.assertEqual(self.head["Set-Cookie"] is not None, renews)
+            self.assertEqual(me["until"] > was, renews)
+            self.assertEqual(self.ask("GET", "/api/data")[0], 200)
+
+    def test_sign_out_here_or_everywhere(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        tv = self.cookie
+        self.ask("POST", "/api/login", {"password": "correct horse", "keep": "always"}, cookie="")
+        phone = self.cookie
+        self.assertEqual(self.ask("GET", "/api/devices", cookie=tv)[1]["count"], 2)
+        self.assertEqual(self.ask("POST", "/api/logout", {}, cookie=phone)[0], 200)
+        self.assertEqual([self.ask("GET", "/api/data", cookie=x)[0] for x in (phone, tv)], [401, 200])
+        self.ask("POST", "/api/login", {"password": "correct horse"}, cookie="")
+        phone = self.cookie
+        self.assertEqual(self.ask("POST", "/api/logout", {"all": True}, cookie=phone)[0], 200)
+        self.assertEqual([self.ask("GET", "/api/data", cookie=x)[0] for x in (phone, tv)], [401, 401])
+        self.assertEqual(auth.Sessions().s, {})
+
+    def test_browsers_signed_in_before_the_update_stay_signed_in(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        until = time.time() + 5 * 86400
+        store.write_json("sessions.json", {auth.Sessions._key("abc"): until, "gone": time.time() - 5})
+        self.app.sessions = auth.Sessions()
+        self.assertEqual(self.ask("GET", "/api/devices", cookie="dash=abc")[1], {"count": 1, "until": until, "keep": "month"})
+
+    def test_changing_the_password_keeps_your_choice(self):
+        self.ask("POST", "/api/setup", {"password": "correct horse"})
+        self.ask("POST", "/api/login", {"password": "correct horse", "keep": "always"}, cookie="")
+        self.ask("POST", "/api/password", {"old": "correct horse", "password": "battery staple"})
+        self.assertEqual(self.ask("GET", "/api/devices")[1]["keep"], "always")
 
     def test_a_new_password_after_a_reset_keeps_everything(self):
         self.ready()
