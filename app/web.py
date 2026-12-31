@@ -289,7 +289,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def cookie(self, value, age):
         safe = "; Secure" if self.headers.get("X-Forwarded-Proto", "") == "https" else ""
-        return [("Set-Cookie", "dash=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (value, age, safe))]
+        age = "" if age is None else "; Max-Age=%d" % age  # without an age, the browser forgets it when it closes
+        return [("Set-Cookie", "dash=%s; Path=/%s; HttpOnly; SameSite=Lax%s" % (value, age, safe))]
+
+    def renewed(self):
+        t = self.token()
+        return self.cookie(t, self.app.sessions.age("always")) if not self.app.demo and self.app.sessions.renew(t) else ()
 
     def do_HEAD(self):
         self.do_GET()
@@ -305,12 +310,12 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/static/") and p[8:] in a.files:
                 return self.reply(200, *a.files[p[8:]])
             if p == "/api/state":
-                return self.reply(200, {"setup": bool(a.config.d["password"]) or a.demo, "view": self.viewer(), "admin": self.admin(), "title": a.config.d["title"] if self.viewer() else "", "look": a.config.d["look"]})
+                return self.reply(200, {"setup": bool(a.config.d["password"]) or a.demo, "view": self.viewer(), "admin": self.admin(), "title": a.config.d["title"] if self.viewer() else "", "look": a.config.d["look"]}, extra=self.renewed())
             if p.startswith(("/api/", "/cams/", "/events/")):
                 if not self.viewer():
                     return self.reply(401, {"error": "Please sign in"})
                 if p == "/api/data":
-                    return self.reply(200, a.data(self.admin()))
+                    return self.reply(200, a.data(self.admin()), extra=self.renewed())
                 if p == "/api/history":
                     node = (parse_qs(u.query).get("node") or [""])[0]
                     return self.reply(200, a.collector.history(node))
@@ -321,13 +326,15 @@ class Handler(BaseHTTPRequestHandler):
                 if p.startswith("/events/"):
                     return self.event_file(p)
                 if p == "/cams/api/ws":
-                    return cameras.tunnel(self, u.query, a.config.get()["cameras"])
+                    return cameras.tunnel(self, u.query, a.config.get()["cameras"], self.viewer)
                 if p.startswith("/cams/") and p[6:] in cameras.PLAYER:
                     s, body, ctype = cameras.player_file(p[6:])
                     return self.reply(s, body, ctype, csp=CAM_CSP)
-                if p == "/api/settings":
+                if p in ("/api/settings", "/api/devices"):
                     if not self.admin():
                         return self.reply(401, {"error": "Please sign in"})
+                    if p == "/api/devices":
+                        return self.reply(200, {"count": a.sessions.count(), **(a.sessions.get(self.token()) or {"until": 0, "keep": ""})})
                     return self.reply(200, a.settings())
             return self.reply(404, {"error": "Not found"})
         except PveError as e:
@@ -385,18 +392,18 @@ class Handler(BaseHTTPRequestHandler):
                 if a.config.d["password"]:
                     raise Bad("This dashboard already has a password", 403)
                 a.config.update(password=auth.make_hash(self.new_password(b.get("password"))))
-                return self.reply(200, {"ok": True, "connected": bool(a.config.d["pve"]["secret"])}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+                return self.reply(200, {"ok": True, "connected": bool(a.config.d["pve"]["secret"])}, extra=self.cookie(*a.sessions.new(b.get("keep"))))
             if p == "/api/login":
                 if a.sessions.locked(ip):
                     raise Bad("Too many tries. Wait five minutes and try again", 429)
                 if not auth.check_hash(str(b.get("password", ""))[:200], a.config.d["password"]):
                     a.sessions.failed(ip)
                     raise Bad("That password isn't right", 401)
-                return self.reply(200, {"ok": True}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+                return self.reply(200, {"ok": True}, extra=self.cookie(*a.sessions.new(b.get("keep"))))
             if not self.admin():
                 raise Bad("Please sign in", 401)
             if p == "/api/logout":
-                a.sessions.drop(self.token())
+                a.sessions.drop(None if b.get("all") is True else self.token())
                 return self.reply(200, {"ok": True}, extra=self.cookie("", 0))
             if p == "/api/settings":
                 a.save(b)
@@ -405,8 +412,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not auth.check_hash(str(b.get("old", ""))[:200], a.config.d["password"]):
                     raise Bad("Your current password isn't right")
                 a.config.update(password=auth.make_hash(self.new_password(b.get("password"))))
+                keep = (a.sessions.get(self.token()) or {}).get("keep")
                 a.sessions.drop()
-                return self.reply(200, {"ok": True}, extra=self.cookie(a.sessions.new(), auth.KEEP))
+                return self.reply(200, {"ok": True}, extra=self.cookie(*a.sessions.new(keep)))
             if p == "/api/connect":
                 return self.reply(200, a.connect(b))
             if p == "/api/disconnect":

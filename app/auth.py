@@ -3,7 +3,10 @@ import hashlib, hmac, secrets, threading, time
 from . import store
 
 ROUNDS = 600_000
-KEEP = 90 * 86400
+DAY = 86400
+# How long a browser stays signed in. "close" also ends when the browser closes. "always" is 400 days, the longest
+# browsers allow, and starts over whenever the dashboard is used.
+KEEP = {"close": DAY, "day": DAY, "week": 7 * DAY, "month": 30 * DAY, "always": 400 * DAY}
 
 
 def make_hash(password, salt=None):
@@ -19,23 +22,48 @@ def check_hash(password, saved):
 class Sessions:
     def __init__(self):
         self.lock = threading.Lock()
-        self.s = {k: v for k, v in store.read_json("sessions.json", {}).items() if v > time.time()}
+        old = store.read_json("sessions.json", {})
+        old = {k: v if isinstance(v, dict) else {"until": v, "keep": "month"} for k, v in old.items()}  # before 0.3.2 it was only a time
+        self.s = {k: v for k, v in old.items() if v["until"] > time.time()}
         self.fails = {}
 
     @staticmethod
     def _key(token):
         return hashlib.sha256(token.encode()).hexdigest()  # only a fingerprint of the cookie is stored
 
-    def new(self):
+    def new(self, keep="month"):
+        """Returns the cookie's value and how many seconds the browser should keep it (None: until it closes)."""
+        keep = keep if isinstance(keep, str) and keep in KEEP else "month"
         token = secrets.token_urlsafe(32)
         with self.lock:
-            self.s = {k: v for k, v in self.s.items() if v > time.time()}
-            self.s[self._key(token)] = time.time() + KEEP
+            self.s = {k: v for k, v in self.s.items() if v["until"] > time.time()}
+            self.s[self._key(token)] = {"until": time.time() + KEEP[keep], "keep": keep}
             store.write_json("sessions.json", self.s)
-        return token
+        return token, self.age(keep)
+
+    @staticmethod
+    def age(keep):
+        return None if keep == "close" else KEEP[keep]
+
+    def get(self, token):
+        v = self.s.get(self._key(token)) if token else None
+        return v if v and v["until"] > time.time() else None
+
+    def count(self):
+        return sum(v["until"] > time.time() for v in list(self.s.values()))
+
+    def renew(self, token):
+        """Once a day, start an "always" sign-in's 400 days over. True means the browser needs its cookie again."""
+        with self.lock:
+            v = self.get(token)
+            if not v or v["keep"] != "always" or v["until"] - time.time() > KEEP["always"] - DAY:
+                return False
+            v["until"] = time.time() + KEEP["always"]
+            store.write_json("sessions.json", self.s)
+            return True
 
     def ok(self, token):
-        return bool(token) and self.s.get(self._key(token), 0) > time.time()
+        return self.get(token) is not None
 
     def drop(self, token=None):
         with self.lock:

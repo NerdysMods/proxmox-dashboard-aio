@@ -1,6 +1,6 @@
 """Cameras: hands the stream addresses to go2rtc (it only runs inside this project's private Docker network)
 and passes its player through to signed-in browsers."""
-import http.client, json, os, re, select, socket, threading
+import http.client, json, os, re, select, socket, threading, time
 from urllib.parse import parse_qs, quote
 
 GO2RTC = os.environ.get("GO2RTC", "go2rtc:1984")
@@ -52,8 +52,9 @@ def player_file(name):
     return status, body, PLAYER[name]
 
 
-def tunnel(handler, query, cams):
-    """Join the browser's live-video socket to go2rtc. Only cameras from the settings can be asked for."""
+def tunnel(handler, query, cams, allowed=lambda: True):
+    """Join the browser's live-video socket to go2rtc. Only cameras from the settings can be asked for,
+    and the video stops within half a minute of signing out."""
     cam = (parse_qs(query).get("src") or [""])[0]
     if cam not in {c["id"] for c in cams} or handler.headers.get("Upgrade", "").lower() != "websocket":
         handler.send_error(404)
@@ -73,10 +74,15 @@ def tunnel(handler, query, cams):
     down.settimeout(None)
     up.settimeout(None)
     try:
+        check = time.time() + 30
         while True:
             ready, _, _ = select.select([down, up], [], [], 90)
             if not ready:
                 break
+            if time.time() > check:
+                if not allowed():
+                    break
+                check = time.time() + 30
             for s in ready:
                 data = s.recv(65536)
                 if not data:
