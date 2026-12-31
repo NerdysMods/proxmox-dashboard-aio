@@ -255,9 +255,17 @@ const Settings = {
 
   general(el) {
     const s = Settings.s;
-    el.innerHTML = '<form class="n"><label>Dashboard name<input name="title" maxlength="40" value="' + esc(s.title) + '"></label>' + tick_("Let anyone on my network look without signing in<small>They still can't change settings</small>", "open", s.open_view) + '<p class="err" role="alert"></p><button class="btn main">Save</button></form><form class="p"><h3>Change password</h3><label>Current password<input type="password" name="old" autocomplete="current-password" required></label><label>New password<input type="password" name="new" minlength="8" autocomplete="new-password" required></label><p class="err" role="alert"></p><button class="btn">Change password</button></form>';
-    const n = $(".n", el), p = $(".p", el);
+    el.innerHTML = '<form class="n"><label>Dashboard name<input name="title" maxlength="40" value="' + esc(s.title) + '"></label>' + tick_("Let anyone on my network look without signing in<small>They still can't change settings</small>", "open", s.open_view) + '<p class="err" role="alert"></p><button class="btn main">Save</button></form><form class="p"><h3>Change password</h3><label>Current password<input type="password" name="old" autocomplete="current-password" required></label><label>New password<input type="password" name="new" minlength="8" autocomplete="new-password" required></label><p class="err" role="alert"></p><button class="btn">Change password</button></form><form class="o"><h3>Signed-in devices</h3><p class="sub"></p><p class="err" role="alert"></p><button class="btn one">Sign out</button> <button type="button" class="btn all" hidden>Sign out everywhere</button></form>';
+    const n = $(".n", el), p = $(".p", el), o = $(".o", el);
+    const out = (btn, all) => busy(btn, "Signing out", async () => { await api("/api/logout", { all }); D = null; location.hash = ""; await start(); });
+    o.onsubmit = e => { e.preventDefault(); out($(".one", o), false); };
+    $(".all", o).onclick = e => out(e.target, true);
+    if (D.demo) o.remove();
+    else api("/api/devices").then(d => {
+      $(".sub", o).textContent = "This device stays signed in " + ({ close: "until you close the browser, for a day at most", always: "until you sign out" }[d.keep] || "until " + new Date(d.until * 1000).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })) + ". " + (d.count > 1 ? d.count + " browsers are signed in, counting this one." : "No other browser is signed in.");
+      $(".all", o).hidden = d.count < 2;
+    }).catch(() => {});
     n.onsubmit = e => { e.preventDefault(); busy($("button", n), "Saving", () => Settings.save({ title: n.title.value, open_view: n.open.checked })); };
-    p.onsubmit = e => { e.preventDefault(); busy($("button", p), "Changing", async () => { await api("/api/password", { old: p.old.value, password: p.elements.new.value }); p.reset(); toast("Password changed. Other browsers were signed out"); }); };
+    p.onsubmit = e => { e.preventDefault(); busy($("button", p), "Changing", async () => { await api("/api/password", { old: p.old.value, password: p.elements.new.value }); p.reset(); toast("Password changed. Other browsers were signed out"); Settings.redraw("general"); }); };
   }
 };

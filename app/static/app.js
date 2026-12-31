@@ -316,10 +316,14 @@ async function load() {
   try { D = await api("/api/data"); misses = 0; } catch (e) { misses++; }
   if (D) { if (!Settings.trying) look(D.look); draw(); }
 }
+// How long this browser stays signed in. The last choice is offered again next time
+const KEEP = { close: "Until I close the browser", day: "1 day", week: "1 week", month: "30 days", always: "Unlimited, until I sign out" };
 function signIn() {
-  $("#app").innerHTML = '<form class="gate card" id="login"><h1>Sign in</h1><label>Password<input type="password" name="p" autocomplete="current-password" required autofocus></label><p class="err" role="alert"></p><button class="btn main">Sign in</button></form>';
+  let last = "month"; try { last = localStorage.keep || last; } catch (e) { /* private window */ }
+  Cameras.shut();
+  $("#app").innerHTML = '<form class="gate card" id="login"><h1>Sign in</h1><label>Password<input type="password" name="p" autocomplete="current-password" required autofocus></label><label>Remember me on this device<select name="keep">' + Object.keys(KEEP).map(k => '<option value="' + k + '"' + (k === last ? " selected" : "") + ">" + KEEP[k] + "</option>").join("") + '</select></label><p class="err" role="alert"></p><button class="btn main">Sign in</button></form>';
   $("#login input").focus();
-  $("#login").addEventListener("submit", e => { e.preventDefault(); busy($("#login button"), "Signing in", async () => { await api("/api/login", { password: e.target.p.value }); await start(); }); });
+  $("#login").addEventListener("submit", e => { e.preventDefault(); busy($("#login button"), "Signing in", async () => { const keep = e.target.keep.value; await api("/api/login", { password: e.target.p.value, keep }); try { localStorage.keep = keep; } catch (x) { /* private window */ } await start(); }); });
 }
 async function start() {
   clearInterval(timer);

@@ -126,5 +126,6 @@ const Cameras = (function () {
     $(".full", wall).onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); };
     document.addEventListener("keydown", keys); document.documentElement.style.overflow = "hidden"; document.body.appendChild(wall); $(".x", wall).focus(); keep(wall);
   }
-  return { open, wall: showWall, grow, sound: false, clips: () => !!bg && !!opt.clips, place: () => at };
+  const shut = () => { if (bg || wall) history.replaceState(null, ""); close(); closeWall(); };
+  return { open, shut, wall: showWall, grow, sound: false, clips: () => !!bg && !!opt.clips, place: () => at };
 })();
