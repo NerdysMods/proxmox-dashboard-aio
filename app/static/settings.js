@@ -56,7 +56,7 @@ const Setup = {
     let f = Setup.frame(3, "Finding your apps", warn + '<p class="sub busy">Looking through your containers and VMs. This can take a minute.</p>'), r;
     try { r = await api("/api/discover", {}); } catch (e) { r = { found: [], blind: [], err: e.message }; }
     f = Setup.frame(3, r.found.length ? "Here's what we found" : "All set", warn + (r.err ? '<p class="err">' + esc(r.err) + "</p>" : Finder.html(r)) + '<p class="err" role="alert"></p><button class="btn main">Open my dashboard</button>'); Finder.wire(f);
-    f.onsubmit = e => { e.preventDefault(); busy($("button.main", f), "Saving", async () => { await api("/api/settings", { tiles: Finder.sort(Finder.picked(f, r)) }); location.hash = ""; await start(); }); };
+    f.onsubmit = e => { e.preventDefault(); busy($("button.main", f), "Saving", async () => { const p = Finder.picked(f, r), in_ = p.map(x => x.guest); await api("/api/settings", { tiles: Finder.sort(p), skip: r.found.map(x => x.guest).concat(r.blind.map(x => x.id)).filter(g => g && !in_.includes(g)) }); location.hash = ""; await start(); }); };
   }
 };
 
@@ -75,7 +75,7 @@ const Settings = {
   },
   jump() { const s = $("#s-" + (location.hash.split("/")[1] || "none")); if (s) s.scrollIntoView(); },
   async save(part, words) { Settings.s = await api("/api/settings", part); toast(words || "Saved"); await load(); },
-  redraw(k) { Settings[k]($("#s-" + k + " .part")); },
+  redraw(k) { const el = $("#s-" + k + " .part"); if (el) Settings[k](el); }, // the form can also be open on another page
 
   proxmox(el) {
     const p = Settings.s.pve;
@@ -149,12 +149,14 @@ const Settings = {
       done(true);
     };
   },
+  // Where an app like this goes: the section with that name, or the one where similar apps already are
+  place(g) { const t = Settings.s.tiles, kind = x => (Settings.s.apps.find(a => a.icon === x.icon) || {}).group; return !g || t.some(x => x.group === g) ? g : (t.find(x => kind(x) === g) || { group: g }).group; },
   edit(x, i) {
     const m = document.createElement("div"); m.className = "modal"; m.setAttribute("role", "dialog"); m.setAttribute("aria-modal", "true"); m.setAttribute("aria-label", i < 0 ? "Add an app" : "Edit app");
     const groups = [...new Set(Settings.s.tiles.map(t => t.group).concat(["Media", "Files", "Network", "Tools"]))], custom = !["", "auto", "off"].includes(x.check), back = document.activeElement;
     m.innerHTML = '<form class="gate card wide"><h1>' + (i < 0 ? "Add " + esc(x.name || "an app") : "Edit " + esc(x.name)) + '</h1><label for="eu">Web address</label><div class="ask"><input id="eu" name="url" value="' + esc(x.url) + '" placeholder="http://192.168.1.20:8096" spellcheck="false" autocomplete="off"><button type="button" class="btn try">Check it</button></div><p class="said" role="status"></p><small class="sub">What you\'d type in your browser to open it. Leave it empty if it has no page</small>' + field("Name", "name", x.name, 'maxlength="60" required') +
       '<label>Runs in<select name="guest"><option value="">Something else, or not sure</option>' + D.snap.guests.map(g => '<option value="' + g.id + '"' + (g.id === x.guest ? " selected" : "") + ">" + esc(g.name) + " (" + g.id + ")</option>").join("") + "</select><small>Linking it shows the container's CPU and memory on the tile</small></label>" +
-      field("Section", "group", x.group || groups[0], 'list="gl" maxlength="40"', "Pick one, or type a new name") + '<datalist id="gl">' + groups.map(g => '<option value="' + esc(g) + '">').join("") + "</datalist>" + field("Description", "desc", x.desc, 'maxlength="80"') +
+      field("Section", "group", (i < 0 ? Settings.place(x.group) : x.group) || groups[0], 'list="gl" maxlength="40"', "Pick one, or type a new name") + '<datalist id="gl">' + groups.map(g => '<option value="' + esc(g) + '">').join("") + "</datalist>" + field("Description", "desc", x.desc, 'maxlength="80"') +
       '<label for="ei">Icon</label><div class="iconrow"><span class="pv"></span><input id="ei" name="icon" value="' + esc(x.icon) + '" placeholder="plex" spellcheck="false" autocomplete="off"></div><details class="pick2"><summary>Pick from common apps</summary><div class="icons"></div></details><small class="sub">Or a name from <a href="https://dashboardicons.com" target="_blank" rel="noopener noreferrer">dashboardicons.com</a>, or a picture\'s web address. Empty shows the first letter</small>' +
       '<label>Check if it\'s up<select name="check"><option value="auto">Yes, by opening its address</option><option value="custom"' + (custom ? " selected" : "") + '>Yes, by another address</option><option value="off"' + (x.check === "off" && x.url ? " selected" : "") + ">No</option></select></label><div class=\"cu\"" + (custom ? "" : " hidden") + ">" + field("Address to check", "curl", custom ? x.check : "", 'placeholder="tcp://192.168.1.20:22" spellcheck="false"', "http://, https://, or tcp:// with a port") +
       '</div><p class="err" role="alert"></p><div class="acts"><button class="btn main">Save</button> <button type="button" class="btn quiet no">Cancel</button>' + (i < 0 ? "" : ' <button type="button" class="btn quiet del">Remove</button>') + "</div></form>";
@@ -162,15 +164,25 @@ const Settings = {
     document.addEventListener("keydown", k); f.check.onchange = () => { $(".cu", f).hidden = f.check.value !== "custom"; }; $(".no", f).onclick = close;
     // Fill in what we can work out, but never overwrite something typed by hand
     const typed = new Set(i < 0 ? [] : ["name", "icon", "desc", "group"]), preview = () => { $(".pv", f).innerHTML = icon({ name: f.name.value || "?", icon: f.icon.value.trim() }); $$(".icons button", f).forEach(b => b.setAttribute("aria-pressed", b.title === f.icon.dataset.n || b.dataset.n === f.icon.value.trim())); };
-    const fill = a => { ["name", "icon", "desc", "group"].forEach(n => { if (a[n] && !typed.has(n)) f.elements[n].value = a[n]; }); preview(); };
+    const fill = a => { ["name", "icon", "desc", "group"].forEach(n => { if (a[n] && !typed.has(n)) f.elements[n].value = n === "group" ? Settings.place(a[n]) : a[n]; }); preview(); };
     ["name", "icon", "desc", "group"].forEach(n => f.elements[n].addEventListener("input", () => { if (f.elements[n].value.trim()) typed.add(n); else typed.delete(n); preview(); }));
     f.elements.name.addEventListener("input", () => { const v = f.elements.name.value.trim().toLowerCase(), a = v.length > 2 && Settings.s.apps.find(a => a.name.toLowerCase() === v || a.icon === v.replace(/\s+/g, "-")); if (a) fill({ ...a, name: "" }); });
-    f.guest.onchange = () => { const h = Settings.s.hints[f.guest.value]; if (h) fill(h); };
+    const say = $(".said", f), found = '<b>Filled in for you.</b> Check it, change what you like, and press Save';
+    // Picked a container but no address yet: go and find its page
+    const seek = async () => {
+      const g = f.guest.value; if (!g || f.url.value.trim()) return; say.innerHTML = "Looking for its page...";
+      let r; try { r = await api("/api/look-in", { guest: g }); } catch (e) { r = {}; }
+      if (!f.isConnected || f.guest.value !== g) return;
+      if (r.url && !f.url.value.trim()) { f.url.value = r.url; fill(r); say.innerHTML = chip("good", "Found it") + " " + found; } else if (!r.url) say.textContent = "Couldn't find a page in there. If it has one, type its address";
+    };
+    f.guest.onchange = () => { const h = Settings.s.hints[f.guest.value]; if (h) fill(h); seek(); };
+    let asked = x.url;
+    f.url.onchange = () => { if (f.url.value.trim() && f.url.value !== asked) $(".try", f).click(); }; // typed an address: check it without being asked
     $(".pick2", f).ontoggle = e => { const b = $(".icons", f); if (e.target.open && !b.childElementCount) { b.innerHTML = Settings.s.apps.map(a => '<button type="button" data-n="' + a.icon + '" title="' + esc(a.name) + '" aria-label="' + esc(a.name) + '">' + icon(a) + "</button>").join(""); preview(); } };
     $(".icons", f).onclick = e => { const b = e.target.closest("button"); if (b) { f.icon.value = b.dataset.n; typed.add("icon"); preview(); } };
     $(".try", f).onclick = e => busy(e.target, "Checking", async () => {
-      const say = $(".said", f); say.textContent = ""; const r = await api("/api/look", { url: f.url.value });
-      f.url.value = r.url; if (r.app) fill(r.app);
+      say.textContent = ""; asked = f.url.value; const r = await api("/api/look", { url: f.url.value });
+      f.url.value = asked = r.url; if (r.app) fill(r.app); if (r.guest && !f.guest.value) f.guest.value = r.guest;
       say.innerHTML = r.up ? chip("good", "It answers") + (r.app ? " Looks like " + esc(r.app.name) : "") : chip("warn", "No answer") + " Check the address and port. You can still save it";
     });
     const put = (l, w) => busy($("button.main", f), "Saving", async () => { await Settings.save({ tiles: l }, w); close(); Settings.redraw("tiles"); });
@@ -179,7 +191,7 @@ const Settings = {
       if (i < 0) l.push(n); else l[i] = n; put(l, i < 0 ? n.name + " added" : "Saved");
     };
     if (i >= 0) $(".del", f).onclick = () => put(Settings.s.tiles.filter((_, j) => j !== i), "Removed");
-    document.body.appendChild(m); preview(); (x.name ? $(x.url ? "[name=name]" : "#eu", f) : $("#eu", f)).focus();
+    document.body.appendChild(m); preview(); if (i < 0 && x.url) say.innerHTML = chip("good", "Found it") + " " + found; else if (i < 0 && x.guest) seek(); (x.name ? $(x.url ? "[name=name]" : "#eu", f) : $("#eu", f)).focus();
   },
 
   tabs(el) {

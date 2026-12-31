@@ -143,6 +143,13 @@ function statusHtml() {
   }).join("") + "</div>";
 }
 
+// Containers and VMs that turned up and aren't on the dashboard yet
+function newHtml() {
+  const l = D.new || []; if (!l.length) return "";
+  return '<div class="box w new"><b>! ' + (l.length === 1 ? "New app found" : l.length + " new apps found") + "</b><p>Would you like to add " + (l.length === 1 ? "it" : "them") + " to your dashboard?</p>" + l.slice(0, 3).map(n => "<div>" + icon(n) + "<span><b>" + esc(n.name) + "</b><small>" + esc((n.type === "lxc" ? "Container " : "VM ") + n.guest + ", " + n.in + (n.url ? " \u00B7 " + n.url.replace(/^https?:\/\//, "") : "")) + '</small></span><span class="yn"><button type="button" class="btn main" data-new="' + esc(n.guest) + '" aria-label="Add ' + esc(n.name) + '">Add it</button><button type="button" class="btn" data-skip="' + esc(n.guest) + '" aria-label="Don\'t add ' + esc(n.name) + '">No thanks</button></span></div>').join("") +
+    (l.length > 3 ? '<p class="more"><a href="#settings/tiles">See all ' + l.length + '</a> <button type="button" class="btn quiet" data-skip="">No thanks to all of them</button></p>' : "") + "</div>";
+}
+
 // ---- Server ----
 const needPve = () => '<div class="card empty"><b>Proxmox isn\'t connected</b><p>This page fills in by itself once it is.</p>' + (D.admin ? '<a class="btn main" href="#settings/proxmox">Connect Proxmox</a>' : "") + "</div>";
 const waiting = () => '<div class="card empty"><b>Reading your server</b><p>The first look can take a minute.</p></div>';
@@ -282,7 +289,7 @@ function reuse(el, html) {
   $$("img", el).forEach(i => { const k = i.getAttribute("src") + i.className, o = old.get(k); if (o) { i.replaceWith(o); old.delete(k); } });
 }
 function shell() {
-  $("#app").innerHTML = '<header><h1></h1><nav aria-label="Pages"></nav><div class="right"><span id="clock"></span><span id="who"></span></div></header><div id="status"></div><main id="main" tabindex="-1"></main><div id="charts"></div><footer></footer>';
+  $("#app").innerHTML = '<header><h1></h1><nav aria-label="Pages"></nav><div class="right"><span id="clock"></span><span id="who"></span></div></header><div id="new" role="status"></div><div id="status"></div><main id="main" tabindex="-1"></main><div id="charts"></div><footer></footer>';
   drawn = "";
 }
 function draw() {
@@ -300,6 +307,7 @@ function draw() {
   const who = D.demo ? "Demo" : D.admin ? '<button type="button" class="btn quiet" id="out">Sign out</button>' : '<button type="button" class="btn quiet" id="in">Sign in</button>';
   if ($("#who").dataset.h !== who) { $("#who").innerHTML = who; $("#who").dataset.h = who; }
   tick();
+  const fresh = t === "settings" ? "" : newHtml(); if ($("#new").dataset.h !== fresh) { $("#new").innerHTML = fresh; $("#new").dataset.h = fresh; }
   const key = t + "|" + misses + "|" + location.hash + "|" + JSON.stringify([{ ...D.snap, t: !!D.snap.t }, D.problems, D.tiles, D.cameras, D.guests, D.limits, D.notes, D.look, D.events, Math.floor(D.now / 60)]);
   if (t === "settings") { if (!drawn.startsWith("settings")) { drawn = "settings"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Settings.open($("#main")); } return; }
   if (t === "events") { if (drawn !== "events") { drawn = "events"; $("#status").innerHTML = ""; $("#charts").innerHTML = ""; Events.open($("#main")); } else Events.tick(); return; }
@@ -337,6 +345,8 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button,a"); if (!t) return;
   if (t.id === "in") signIn();
   else if (t.id === "out") api("/api/logout", {}).then(() => { D = null; location.hash = ""; start(); }).catch(x => toast(x.message, true));
+  else if (t.dataset.new) busy(t, "Opening", async () => { const n = D.new.find(x => x.guest === t.dataset.new); Settings.s = await api("/api/settings"); if (n) Settings.edit({ name: n.name, url: n.url, icon: n.icon, desc: n.desc, group: n.group, check: "auto", guest: n.guest }, -1); }).catch(() => {});
+  else if (t.dataset.skip !== undefined) busy(t, "OK", async () => { await api("/api/settings", { skip: t.dataset.skip ? [t.dataset.skip] : D.new.map(x => x.guest) }); toast("OK. You can still add it later in Settings, under Apps"); await load(); });
   else if (t.dataset.node) { node = t.dataset.node; H.key = ""; drawCharts(); }
   else if (t.dataset.wall !== undefined) Cameras.wall(D.cameras);
   else if (t.dataset.cam) Cameras.open(D.cameras, +t.dataset.cam);
