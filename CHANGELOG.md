@@ -2,6 +2,15 @@
 
 The version you're running is at the bottom of your dashboard. To update, see [Everyday things](README.md#everyday-things).
 
+## 0.4.1 (January 1, 2027)
+
+**New**
+- **Pause and sound buttons on live cameras.** They're under the picture. Pausing freezes the picture, and you can still zoom in on it. Playing again goes straight back to live. The space bar works too.
+
+**Changed**
+- The sound button on recorded events now says **Sound on** or **Sound off**, and events play with sound. They used to start silent every time.
+- Your choice is remembered in that browser, for live cameras and events alike. **All cameras** always stays silent.
+
 ## 0.4.0 (December 31, 2026)
 
 **New**
